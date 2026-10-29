@@ -1,0 +1,46 @@
+name: nexent-test-dashboard
+x-common: &common
+  image: nexent-test-dashboard:local-v1
+  build:
+    context: .
+    dockerfile: ${DASHBOARD_DOCKERFILE:-Dockerfile}
+    args:
+      PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.11-slim-bookworm}
+  user: "1000:1000"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 64
+  mem_limit: 256m
+  cpus: "0.5"
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "3"
+services:
+  collector:
+    <<: *common
+    network_mode: none
+    command: [dashboard.collector, --source, /source, --output, /data, --display-root, /home/jason/nexent-test-suite, --routing, /routing/current-ownership.json, --watch]
+    volumes:
+      - /home/jason/nexent-test-suite/runs/repository-daily:/source/runs/repository-daily:ro
+      - /home/jason/nexent-test-suite/runs/daily-launch:/source/runs/daily-launch:ro
+      - /home/jason/nexent-test-suite/runs/github-actions:/source/runs/github-actions:ro
+      - /home/jason/nexent-test-suite/state/report-publications:/source/state/report-publications:ro
+      - /home/jason/nexent-test-dashboard/data:/data
+      - /home/jason/nexent-test-dashboard/routing:/routing:ro
+  web:
+    <<: *common
+    command: [dashboard.server, --web, /app/web, --data, /data, --evidence, /evidence, --host, 0.0.0.0, --port, "8080"]
+    ports: ["127.0.0.1:18130:8080"]
+    volumes:
+      - /home/jason/nexent-test-dashboard/data:/data:ro
+      - /home/jason/nexent-test-suite/runs/repository-daily:/evidence:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

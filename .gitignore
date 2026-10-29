@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.runtime/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+data/
+logs/
+backups/

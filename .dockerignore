@@ -1,0 +1,10 @@
+.git
+.runtime/*
+!.runtime/python-rootfs.tar.gz
+__pycache__
+tests
+docs
+*.tar.gz
+data
+logs
+backups

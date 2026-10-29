@@ -1,0 +1,8 @@
+ARG PYTHON_IMAGE=python:3.11-slim-bookworm
+FROM ${PYTHON_IMAGE}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY dashboard /app/dashboard
+COPY web /app/web
+USER 1000:1000
+ENTRYPOINT ["python", "-m"]

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Nexent · 全量测试看板</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/evidence.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Nexent 测试看板首页"><img src="/logo.svg" alt=""><span>NEXENT<small>QUALITY OBSERVATORY</small></span></a>
+    <div class="nav-label">测试工作台</div>
+    <nav aria-label="主导航">
+      <button data-view="overview"><span>◫</span>全量总览</button>
+      <button data-view="history"><span>◷</span>历史批次</button>
+      <button data-view="cases"><span>☷</span>用例明细</button>
+      <button data-view="owners"><span>◇</span>责任田</button>
+      <button data-view="compare"><span>⇄</span>批次对比</button>
+      <button data-view="launches"><span>↗</span>启动记录<i id="launch-count"></i></button>
+    </nav>
+    <div class="sidebar-note"><span class="live-dot"></span>只读观察，不干预执行<p>原始证据留存于 Ubuntu<br>不触发重跑、不发送通知</p></div>
+    <div class="sidebar-footer">Nexent Engineering<small>测试结果 · 可追溯 · 不猜测</small></div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar"><span class="breadcrumb">质量中心 <span>/</span> 全量测试</span><span id="freshness" class="freshness">正在连接数据源</span><button id="refresh" class="icon-button" title="刷新数据" aria-label="刷新数据">↻</button></header>
+    <main>
+      <section class="page-head"><div><div class="eyebrow">NEXENT TEST INTELLIGENCE</div><h1 id="page-title">全量测试总览</h1><p id="page-subtitle">从一次全量，到每一个未通过的原因。</p></div><div class="batch-control"><label for="batch-select">当前批次</label><select id="batch-select" aria-label="选择批次"><option>正在加载…</option></select></div></section>
+      <div id="banners" aria-live="polite"></div>
+      <div id="content"><div class="loading"><span class="spinner"></span><h2>正在读取测试报告</h2><p>仅加载脱敏后的批次数据，不连接产品数据库。</p></div></div>
+      <footer class="page-footer"><span>执行通过 ≠ 验收完整；责任联系人 ≠ 缺陷引入者。</span><span>所有时间均为北京时间 · v1.0</span></footer>
+    </main>
+  </div>
+  <dialog id="detail-dialog" aria-label="用例详情"><div id="detail-body"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
