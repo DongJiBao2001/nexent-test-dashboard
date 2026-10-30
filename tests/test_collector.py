@@ -56,6 +56,25 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(next(b['kind'] for b in index['batches'] if b['id'] == index['latest_daily']), 'daily')
         self.assertEqual(index['batches'][0]['kind'], 'targeted')
 
+    def test_all_case_passes_do_not_hide_asset_coverage_warning(self):
+        self.batch(summary={'planned': 1, 'recorded': 1, 'counts': {'PASS': 1},
+                            'status': 'FAILED', 'execution_complete': True, 'd6_complete': True,
+                            'coverage_integrity': 'INCOMPLETE',
+                            'asset_validation': {'status': 'INCOMPLETE', 'issue_count': 1,
+                                                 'detail': 'private untrusted diagnostic'}})
+        batch = self.load(collect(self.source, self.output))
+        self.assertEqual(batch['status'], 'FAILED')
+        self.assertEqual(batch['pass_rate'], 100.0)
+        self.assertEqual(batch['asset_validation'], {'status': 'INCOMPLETE', 'issue_count': 1})
+        self.assertTrue(any('测试资产或覆盖完整性异常' in warning for warning in batch['warnings']))
+        self.assertNotIn('private untrusted diagnostic', json.dumps(batch))
+
+    def test_old_report_without_asset_metadata_remains_compatible(self):
+        self.batch()
+        batch = self.load(collect(self.source, self.output))
+        self.assertIsNone(batch['asset_validation'])
+        self.assertFalse(any('测试资产或覆盖完整性异常' in warning for warning in batch['warnings']))
+
     def test_current_routing_refresh_does_not_rewrite_batch_evidence(self):
         from test_routing import export
         folder = self.batch(plan=[{'case_id': 'C-1', 'feature_id': 'F-1', 'stage': 'D1'}])
