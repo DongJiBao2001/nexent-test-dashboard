@@ -278,6 +278,10 @@ def load_batch(source, folder, display_root):
     head = provenance.get("head")
     head = head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else None
     state = text(summary.get("status") or status.get("status") or "UNKNOWN", 60)
+    asset_validation = summary.get("asset_validation")
+    asset_validation = asset_validation if isinstance(asset_validation, dict) else None
+    if (asset_validation and asset_validation.get("status") in {"INCOMPLETE", "INVALID"}) or summary.get("coverage_integrity") == "INCOMPLETE":
+        warnings.append("测试资产或覆盖完整性异常；用例通过率不代表全量验收通过，详见 D6 报告")
     key = "b-" + hashlib.sha256(name.encode()).hexdigest()[:18]
     return {
         "schema_version": SCHEMA, "id": key, "batch": name, "kind": kind,
@@ -289,6 +293,10 @@ def load_batch(source, folder, display_root):
         "execution_complete": summary.get("execution_complete") if isinstance(summary.get("execution_complete"), bool) else None,
         "d6_complete": summary.get("d6_complete") if isinstance(summary.get("d6_complete"), bool) else None,
         "acceptance_counts": counts(summary.get("acceptance_counts")),
+        "asset_validation": {"status": asset_validation.get("status") if asset_validation.get("status") in
+                             {"VALID", "INVALID", "INCOMPLETE"} else "UNKNOWN",
+                             "issue_count": int(number(asset_validation.get("issue_count"), 0))}
+                            if asset_validation else None,
         "result_source": result_source, "warnings": sorted(set(warnings)),
         "stages": stages, "cases": cases,
         "closure": {"local_restoration": text(restoration.get("status") or "UNKNOWN", 60),
