@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from dashboard.routing import apply_current, load_current
 
@@ -49,7 +50,7 @@ class RoutingTests(unittest.TestCase):
     def test_case_override_cannot_cross_feature(self):
         export(self.path)
         self.batch['cases'][0]['feature_id'] = 'UNKNOWN'
-        self.assertEqual(self.apply()['cases'][0]['current_responsibility']['status'], 'UNASSIGNED')
+        self.assertEqual(self.apply()['cases'][0]['current_responsibility']['status'], 'PENDING_SYNC')
 
     def test_contact_change_updates_overlay_without_rewriting_result(self):
         export(self.path)
@@ -66,7 +67,71 @@ class RoutingTests(unittest.TestCase):
         self.path.write_text(json.dumps(value), encoding='utf-8')
         row = self.apply()['cases'][0]['current_responsibility']
         self.assertEqual(row['status'], 'UNAVAILABLE')
-        self.assertEqual(row['owner'], '未分配')
+        self.assertEqual(row['owner'], '映射不可用')
+
+    def test_missing_new_feature_is_pending_sync_not_unassigned(self):
+        export(self.path)
+        self.batch['cases'].append({'case_id': 'NEW-1', 'feature_id': 'NEW', 'owner': 'Original'})
+        result = self.apply()
+        row = result['cases'][1]
+        self.assertEqual(row['current_responsibility']['status'], 'PENDING_SYNC')
+        self.assertEqual(row['current_responsibility']['owner'], '映射待同步')
+        self.assertEqual(row['owner'], 'Original')
+        self.assertEqual(result['routing_source']['pending_cases'], 1)
+
+    def test_explicit_unassigned_remains_a_real_assignment_problem(self):
+        value = export(self.path)
+        for row in [value['routing']['cases']['C-1'], value['routing']['features']['F-1']]:
+            row.update(status='UNASSIGNED', owner='Unassigned', domain='')
+        payload = json.dumps(value['routing'], ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
+        value['payload_sha256'] = hashlib.sha256(payload).hexdigest()
+        self.path.write_text(json.dumps(value), encoding='utf-8')
+        result = self.apply()
+        self.assertEqual(result['cases'][0]['current_responsibility']['status'], 'UNASSIGNED')
+        self.assertEqual(result['cases'][0]['current_responsibility']['owner'], '未分配')
+        self.assertEqual(result['routing_source']['pending_cases'], 0)
+        self.assertEqual(result['routing_source']['unassigned_cases'], 1)
+
+    def write_sync(self, **extra):
+        value = json.loads(self.path.read_text())
+        receipt = {'schema_version': 1, 'status': 'CURRENT',
+                   'checked_at': datetime.now(timezone.utc).isoformat(),
+                   'last_success_at': datetime.now(timezone.utc).isoformat(),
+                   'published_head': value['source']['head'],
+                   'published_payload_sha256': value['payload_sha256'], **extra}
+        self.path.with_name('ownership-sync-status.json').write_text(json.dumps(receipt), encoding='utf-8')
+
+    def test_failed_updater_keeps_valid_owners_and_exposes_failure(self):
+        export(self.path)
+        self.write_sync(status='FAILED', error_code='EXPORT_FAILED', private_error='secret output')
+        result = self.apply()
+        self.assertEqual(result['routing_source']['sync_status'], 'FAILED')
+        self.assertEqual(result['routing_source']['sync_error'], 'EXPORT_FAILED')
+        self.assertEqual(result['cases'][0]['current_responsibility']['owner'], 'New contact')
+        self.assertNotIn('secret output', json.dumps(result))
+
+    def test_old_success_receipt_does_not_claim_current(self):
+        export(self.path)
+        self.write_sync(checked_at=(datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat())
+        self.assertEqual(self.apply()['routing_source']['sync_status'], 'STALE')
+
+    def test_current_receipt_must_match_export(self):
+        export(self.path)
+        self.write_sync()
+        self.assertEqual(self.apply()['routing_source']['sync_status'], 'CURRENT')
+        self.write_sync(published_payload_sha256='0' * 64)
+        self.assertEqual(self.apply()['routing_source']['sync_status'], 'STALE')
+
+    def test_manual_export_does_not_claim_automatic_sync(self):
+        export(self.path)
+        self.assertEqual(self.apply()['routing_source']['sync_status'], 'NOT_CONFIGURED')
+
+    def test_corrupt_sync_receipt_does_not_discard_valid_map(self):
+        export(self.path)
+        self.path.with_name('ownership-sync-status.json').write_text('{', encoding='utf-8')
+        result = self.apply()
+        self.assertEqual(result['routing_source']['sync_status'], 'INVALID')
+        self.assertEqual(result['cases'][0]['current_responsibility']['owner'], 'New contact')
 
     def test_missing_export_and_config_are_explicit(self):
         self.assertEqual(load_current(None)[0]['status'], 'NOT_CONFIGURED')

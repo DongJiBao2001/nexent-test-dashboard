@@ -66,7 +66,18 @@ function syncCaseFilterControls() {
   if(onlyFailed)onlyFailed.checked=state.filters.onlyFailed;
 }
 export function responsibilityFor(row) {
-  return row.current_responsibility||{owner:'未分配',domain:'未分配',status:'NOT_CONFIGURED',basis:'责任田映射未配置'};
+  return row.current_responsibility||{owner:'映射未配置',domain:'映射未配置',status:'NOT_CONFIGURED',basis:'责任田映射未配置'};
+}
+
+export function routingBannerHTML(routing, coverage={}) {
+  if(routing?.status!=='AVAILABLE')return `<div class="banner info">${routing?.sync_status==='FAILED'?'责任田自动更新失败，暂无有效映射':'责任田映射暂不可用'}；显示“映射不可用/未配置”，不代表用例没有负责人。</div>`;
+  const health={FAILED:'自动更新失败，暂用上次有效映射',STALE:'自动同步状态已过期，当前映射可能落后',INVALID:'自动同步回执异常，请检查更新任务',NOT_CONFIGURED:'自动同步尚未启用或未提供回执'};
+  const output=[];
+  if(health[routing.sync_status])output.push(`<div class="banner info"><div><b>${e(health[routing.sync_status])}</b><p>导出于 ${e(formatDate(routing.generated_at,true))}${routing.sync_checked_at?' · 检查于 '+e(formatDate(routing.sync_checked_at,true)):''}。测试结果不受影响。</p></div></div>`);
+  if(coverage.pending_cases>0)output.push(`<div class="banner info"><b>${e(coverage.pending_cases)} 条用例映射待同步</b><p>当前映射未覆盖这些用例或 Feature，请同步或核对历史范围；这不等于仓库未分配负责人。</p></div>`);
+  if(coverage.unassigned_cases>0)output.push(`<div class="banner info"><b>${e(coverage.unassigned_cases)} 条用例责任田未分配或存在歧义</b><p>请检查产品仓库的责任田配置。</p></div>`);
+  output.push(`<div class="banner info"><div><b>负责人按责任田映射展示</b><p>映射 ${e((routing.payload_sha256||'').slice(0,12))} · Git 基点 ${e((routing.head||'').slice(0,9))} · ${routing.uncommitted?'本地未提交配置；不代表 develop 或 Daily 已生效':'已提交配置导出'} · 导出于 ${e(formatDate(routing.generated_at,true))}${routing.sync_status==='CURRENT'?' · 自动同步已核对':''}。历史测试原件保持不变。</p></div></div>`);
+  return output.join('');
 }
 function viewCases(){return state.batch.cases.map(row=>{
   const display=responsibilityFor(row);
@@ -246,8 +257,7 @@ function renderBanners(error) {
   if(!state.index)return;
   const output=[];const latest=state.index.launches[0];
   const routing=state.index.current_routing;
-  if(routing?.status==='AVAILABLE')output.push(`<div class="banner info"><div><b>负责人按责任田映射展示</b><p>映射 ${e(routing.payload_sha256.slice(0,12))} · Git 基点 ${e(routing.head.slice(0,9))} · ${routing.uncommitted?'本地未提交配置；不代表 develop 或 Daily 已生效':'已提交配置导出'} · 导出于 ${e(formatDate(routing.generated_at,true))}。历史测试原件保持不变。</p></div></div>`);
-  else output.push('<div class="banner info">责任田映射暂不可用，负责人显示为未分配，请检查映射导出。</div>');
+  output.push(routingBannerHTML(routing,state.batch?.routing_source));
   if(latest?.has_error && (!state.batch?.started_at || Date.parse(latest.started_at)>Date.parse(state.batch.started_at))) {
     output.push(`<div class="banner"><span class="banner-icon">⚠</span><div><b>最近一次 Daily 启动未完成 · ${e(formatDate(latest.started_at,true))}</b><p>${e(latest.reason)}。下方统计仍属于所选历史批次，不代表这次触发已执行。</p></div>${latest.workflow?`<a href="${e(latest.workflow.url)}" target="_blank" rel="noreferrer">GitHub ↗</a>`:'<button class="text-link" data-view="launches">查看启动记录 →</button>'}</div>`);
   }

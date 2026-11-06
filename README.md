@@ -84,6 +84,41 @@ The dashboard displays one owner and one responsibility domain per Case, from a 
 
 Maintain `test-e2e/infra/config/report-ownership.yaml` in the product repository. Feature mappings are inherited by Cases; explicit Case exceptions take precedence. The product asset validator requires coverage for active/planned Features and non-retired Cases. Contact changes do not require modifying hundreds of Case contracts.
 
-Generate `current-ownership.json` outside the product repository with `test-e2e/infra/tools/ownership_catalog.py --root <repo> --export <output>`. Publish this metadata file atomically under `/home/jason/nexent-test-dashboard/routing/`; the collector reads its read-only mount every 60 seconds. Repository edits alone do not refresh the dashboard until re-exported. Exports include a payload hash, configuration hash, Git base and an uncommitted flag, shown on the page. An uncommitted export does not establish adoption by develop or Daily.
+Generate `current-ownership.json` outside the product repository with `test-e2e/infra/tools/ownership_catalog.py --root <repo> --export <output>`. The collector reads its read-only routing mount every 60 seconds. Exports include a payload hash, configuration hash, Git base and an uncommitted flag, shown on the page. An uncommitted export does not establish adoption by develop or Daily.
 
-Invalid/missing exports show an explicit warning and unassigned contacts, without silently reusing stale owners. The dashboard has no assignment write API and sends no messages. Keep original test reports and evidence unchanged.
+### 自动同步
+
+看板代码部署后，由 **jason 的独立宿主机任务** 调用产品仓库维护的导出工具；collector/web 不执行产品代码，不增加 Docker socket 或产品仓库写入挂载。无需修改 Daily 工作流或产品用例。
+
+先单次验证（参数中的目录沿用现有部署布局）：
+
+```bash
+cd /home/jason/projects/nexent-test-dashboard
+PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m dashboard.routing_sync \
+  --repo /home/jason/projects/nexent \
+  --python /home/jason/nexent-test-suite/runtime/test-venv/bin/python \
+  --output /home/jason/nexent-test-dashboard/routing/current-ownership.json
+```
+
+确认单次成功、看板镜像已包含本次显示修改后，安装本仓库的 user service/timer：
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/nexent-dashboard-routing.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now nexent-dashboard-routing.timer
+systemctl --user status nexent-dashboard-routing.timer
+```
+
+timer 每分钟检查一次 Git HEAD 和责任田输入指纹；未变化只更新检查回执，不重写映射。新增 Feature/Case、负责人调整、导出文件损坏或产品版本变化时，重新调用严格导出工具。拒绝未提交的责任田/测试资产修改；导出期间输入发生变化也不会发布。这里不 fetch、不提交、不修改产品仓库、测试环境或历史报告，不持有 Daily 锁。
+健康检查时间仅更新索引；不会让每个历史批次每分钟产生一份新的快照。
+
+需要 user systemd 在退出 SSH 后持续运行；先核实 `loginctl show-user jason -p Linger`，未启用时按机器运维规则配置用户服务持续运行，不能把仅在当前终端存活当成部署完成。
+
+校验通过后原子替换当前映射，**不生成旧映射备份副本**。失败保留当前有效文件，写入同目录 `ownership-sync-status.json` 的固定错误码；不输出导出工具的原始诊断。下个 timer 周期重试，失败不会阻断 Daily。并发更新通过独立输出锁跳过，超时受限。
+
+看板同时检查回执与映射的 HEAD/内容哈希：更新失败、回执损坏或超过三分钟未检查均提示；没有回执显示“自动同步尚未启用”，不能仅凭导出时间声称自动更新正常。映射未覆盖的条目标为“映射待同步”，只有映射中明确的缺失/歧义才标为“未分配/分配待确认”。历史 Feature 已移出当前目录时也可能待同步，需核对历史范围，不猜测原负责人。
+
+Invalid/missing exports show an explicit warning and mapping-unavailable labels. Failed synchronization retains the validated current file with a visible stale/failure warning; neither path silently falls back to original batch owners. The dashboard has no assignment write API and sends no messages. Keep original test reports and evidence unchanged.
+
+回退仅需 `systemctl --user disable --now nexent-dashboard-routing.timer`；保留最后有效映射和回执，页面会在三分钟后提示检查已过期。更新任务是否健康与用例执行结果分开显示。

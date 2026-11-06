@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Nexent dashboard responsibility metadata
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/nexent-test-dashboard
+Environment=PYTHONDONTWRITEBYTECODE=1 GIT_OPTIONAL_LOCKS=0
+ExecStart=/usr/bin/python3 -m dashboard.routing_sync --repo %h/projects/nexent --python %h/nexent-test-suite/runtime/test-venv/bin/python --output %h/nexent-test-dashboard/routing/current-ownership.json
+TimeoutStartSec=300
+UMask=0027
+NoNewPrivileges=yes

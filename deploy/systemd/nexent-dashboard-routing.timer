@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Nexent dashboard responsibility metadata every minute
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=nexent-dashboard-routing.service
+
+[Install]
+WantedBy=timers.target
