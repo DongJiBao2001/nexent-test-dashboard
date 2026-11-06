@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from datetime import datetime, timezone, timedelta
 
 from dashboard.collector import collect, safe, text, fingerprint
 
@@ -93,6 +94,24 @@ class CollectorTests(unittest.TestCase):
         self.assertNotEqual(first['batches'][0]['data_file'], second['batches'][0]['data_file'])
         self.assertEqual(before, {p.relative_to(folder): p.read_bytes() for p in folder.rglob('*') if p.is_file()})
 
+    def test_healthy_sync_checks_do_not_duplicate_historical_snapshots(self):
+        from test_routing import export
+        self.batch(plan=[{'case_id': 'C-1', 'feature_id': 'F-1', 'stage': 'D1'}])
+        routing = self.root / 'routing.json'
+        value = export(routing)
+        receipt = {'schema_version': 1, 'status': 'CURRENT',
+                   'checked_at': datetime.now(timezone.utc).isoformat(),
+                   'published_head': value['source']['head'], 'published_payload_sha256': value['payload_sha256']}
+        path = routing.with_name('ownership-sync-status.json')
+        path.write_text(json.dumps(receipt), encoding='utf-8')
+        first = collect(self.source, self.output, routing_file=routing)
+        receipt['checked_at'] = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
+        path.write_text(json.dumps(receipt), encoding='utf-8')
+        second = collect(self.source, self.output, routing_file=routing)
+        self.assertEqual(first['batches'][0]['data_file'], second['batches'][0]['data_file'])
+        self.assertNotEqual(first['current_routing']['sync_checked_at'], second['current_routing']['sync_checked_at'])
+        self.assertEqual(len(list((self.output / 'batches').glob('*.json'))), 1)
+
     def test_archived_snapshot_refreshes_routing_but_unavailable_map_never_guesses(self):
         from test_routing import export
         folder = self.batch(plan=[{'case_id': 'C-1', 'feature_id': 'F-1', 'stage': 'D1'}])
@@ -107,7 +126,7 @@ class CollectorTests(unittest.TestCase):
         routing.write_text('{}', encoding='utf-8')
         index = collect(self.source, self.output, routing_file=routing)
         self.assertEqual(index['current_routing']['status'], 'UNAVAILABLE')
-        self.assertEqual(self.load(index)['cases'][0]['current_responsibility']['owner'], '未分配')
+        self.assertEqual(self.load(index)['cases'][0]['current_responsibility']['owner'], '映射不可用')
 
     def test_unknown_not_inferred_from_large_plan(self):
         b = self.batch(mode='unrecognized')

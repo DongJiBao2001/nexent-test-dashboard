@@ -1,7 +1,7 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {responsibilityFor, filterValues, filterCaseRows, changeCaseFilter, multiFilterTitle, multiFilterHTML, compareCases, csvCell, escapeHTML, formatDate, evidenceURL, bulkCaseIDs, bulkTimeoutMs, readBulkArchive, bulkDialogHTML, evidenceDownloadLink} from '../web/app.js';
+import {routingBannerHTML, responsibilityFor, filterValues, filterCaseRows, changeCaseFilter, multiFilterTitle, multiFilterHTML, compareCases, csvCell, escapeHTML, formatDate, evidenceURL, bulkCaseIDs, bulkTimeoutMs, readBulkArchive, bulkDialogHTML, evidenceDownloadLink} from '../web/app.js';
 import {readFileSync} from 'node:fs';
 
 test('one owner uses the current map consistently for filters',()=>{
@@ -10,7 +10,28 @@ test('one owner uses the current map consistently for filters',()=>{
   assert.equal(filterCaseRows([displayed],{owner:['New']}).length,1);
   assert.equal(filterCaseRows([displayed],{owner:['Old']}).length,0);
   assert.equal(raw.owner,'Old');assert.equal(displayed.result,'FAIL');
-  assert.equal(responsibilityFor({owner:'Old'}).owner,'未分配');
+  assert.equal(responsibilityFor({owner:'Old'}).owner,'映射未配置');
+});
+
+test('missing map coverage is distinct from explicit unassigned ownership',()=>{
+  const html=routingBannerHTML({status:'AVAILABLE',sync_status:'CURRENT'}, {pending_cases:18,unassigned_cases:0});
+  assert.match(html,/18 条用例映射待同步/);assert.doesNotMatch(html,/责任田未分配或存在歧义/);
+  assert.match(routingBannerHTML({status:'AVAILABLE'}, {pending_cases:0,unassigned_cases:2}),/2 条用例责任田未分配或存在歧义/);
+});
+test('failed and stale synchronization is visible while current map stays usable',()=>{
+  assert.match(routingBannerHTML({status:'AVAILABLE',sync_status:'FAILED'}),/自动更新失败，暂用上次有效映射/);
+  assert.match(routingBannerHTML({status:'AVAILABLE',sync_status:'STALE'}),/自动同步状态已过期/);
+  assert.match(routingBannerHTML({status:'AVAILABLE',sync_status:'CURRENT'}),/自动同步已核对/);
+  assert.doesNotMatch(routingBannerHTML({status:'AVAILABLE',sync_status:'CURRENT'}),/自动更新失败|状态已过期/);
+});
+test('unavailable or manual exports never pretend the updater is running',()=>{
+  assert.match(routingBannerHTML({status:'UNAVAILABLE'}),/不代表用例没有负责人/);
+  assert.match(routingBannerHTML({status:'UNAVAILABLE',sync_status:'FAILED'}),/自动更新失败，暂无有效映射/);
+  assert.match(routingBannerHTML({status:'AVAILABLE',sync_status:'NOT_CONFIGURED'}),/自动同步尚未启用/);
+});
+test('routing health does not inject HTML from metadata',()=>{
+  const html=routingBannerHTML({status:'AVAILABLE',head:'<img>',payload_sha256:'<script>',sync_status:'FAILED'});
+  assert.doesNotMatch(html,/<img>|<script>/);assert.match(html,/&lt;img&gt;/);
 });
 
 test('dashboard has no owner mode switch or duplicate CSV owner columns',()=>{
