@@ -8,7 +8,8 @@
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/evidence.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="triage.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -20,6 +21,7 @@
       <button data-view="cases"><span>☷</span>用例明细</button>
       <button data-view="owners"><span>◇</span>责任田</button>
       <button data-view="compare"><span>⇄</span>批次对比</button>
+      <button data-view="triage"><span>▤</span>问题统计</button>
       <button data-view="launches"><span>↗</span>启动记录<i id="launch-count"></i></button>
     </nav>
     <div class="sidebar-note"><span class="live-dot"></span>只读观察，不干预执行<p>原始证据留存于 Ubuntu<br>不触发重跑、不发送通知</p></div>

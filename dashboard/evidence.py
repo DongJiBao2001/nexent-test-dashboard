@@ -88,26 +88,11 @@ class EvidenceStore:
     def registered(self, batch_id, case_id):
         if self.source is None:
             raise EvidenceError(503, '尚未配置只读证据挂载')
-        if not re.fullmatch(r'b-[0-9a-f]{18}', batch_id) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,150}', case_id):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,150}', case_id):
             raise EvidenceError(404, '批次或用例无效')
         try:
-            index = json.loads((self.data / 'index.json').read_text())
-            entry = next(e for e in index['batches'] if e['id'] == batch_id)
-            file = entry['data_file']
-            if not re.fullmatch(r'batches/b-[0-9a-f]{18}\.[0-9a-f]{20}\.json', file):
-                raise ValueError()
-            key = (file, entry['data_sha256'])
-            if key not in self._snapshots:
-                with open_at(self.data, file) as (fd, info):
-                    if info.st_size > 32 * 1024 * 1024:
-                        raise ValueError()
-                    with os.fdopen(os.dup(fd), 'rb') as stream:
-                        raw = stream.read(32 * 1024 * 1024 + 1)
-                if hashlib.sha256(raw).hexdigest() != entry['data_sha256']:
-                    raise ValueError()
-                self._snapshots[key] = json.loads(raw)
-            batch = self._snapshots[key]
-            if batch['id'] != batch_id or batch.get('source_available') is False:
+            batch = self.snapshot(batch_id)
+            if batch.get('source_available') is False:
                 raise ValueError()
             row = next(r for r in batch['cases'] if r['case_id'] == case_id)
             name = batch['batch']
@@ -117,6 +102,43 @@ class EvidenceStore:
             if row.get('profile') in PROFILES:
                 roots.append(f"profiles/{row['profile']}/cases/{case_id}")
             return name, roots
+        except (ValueError, KeyError, StopIteration, TypeError):
+            raise EvidenceError(404, '未找到可核验的批次与用例记录') from None
+
+    def snapshot(self, batch_id):
+        if not isinstance(batch_id, str) or not re.fullmatch(r'b-[0-9a-f]{18}', batch_id):
+            raise EvidenceError(404, '批次无效')
+        try:
+            index = json.loads((self.data / 'index.json').read_text(encoding='utf-8'))
+            entry = next(e for e in index['batches'] if e['id'] == batch_id)
+            file = entry['data_file']
+            if not re.fullmatch(r'batches/b-[0-9a-f]{18}\.[0-9a-f]{20}\.json', file):
+                raise ValueError()
+            key = (file, entry['data_sha256'])
+            batch = self._snapshots.get(key)
+            if batch is None:
+                limit = 32 * 1024 * 1024
+                if os.name == 'nt':
+                    path = self.data / file
+                    if path.is_symlink() or path.parent.is_symlink():
+                        raise ValueError()
+                    with path.open('rb') as stream:
+                        raw = stream.read(limit + 1)
+                else:
+                    with open_at(self.data, file) as (fd, info):
+                        if info.st_size > limit:
+                            raise ValueError()
+                        with os.fdopen(os.dup(fd), 'rb') as stream:
+                            raw = stream.read(limit + 1)
+                if len(raw) > limit or hashlib.sha256(raw).hexdigest() != entry['data_sha256']:
+                    raise ValueError()
+                batch = json.loads(raw)
+                if len(self._snapshots) >= 4:
+                    self._snapshots.clear()
+                self._snapshots[key] = batch
+            if batch['id'] != batch_id:
+                raise ValueError()
+            return batch
         except (OSError, ValueError, KeyError, StopIteration, TypeError):
             raise EvidenceError(404, '未找到可核验的批次与用例记录') from None
 

@@ -11,3 +11,5 @@ id_ed25519*
 data/
 logs/
 backups/
+triage/
+*.sqlite3*

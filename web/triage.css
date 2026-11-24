@@ -1,0 +1,14 @@
+.triage-form fieldset,.triage-identity{border:0;margin:12px 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0}
+.triage-form [hidden]{display:none}
+.triage-form label{display:grid;gap:5px;font-size:12px;color:var(--ink)}
+.triage-form input:not([type=checkbox]),.triage-form select,.triage-form textarea,.triage-controls input,.triage-controls select{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--border);border-radius:6px;padding:8px;background:white;color:var(--ink);font:inherit}
+.triage-form textarea{resize:vertical}
+.triage-wide{grid-column:1/-1}
+.triage-actions,.triage-controls,.triage-counts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.triage-controls label{display:flex;gap:5px;align-items:center}
+.triage-form .triage-check{display:inline-flex;margin:0 0 0 12px}
+.triage-history{margin:14px 0;font-size:12px}
+.triage-counts{padding:14px 20px}
+.triage-counts .button[aria-pressed=true]{border-color:#149a8b;background:#eef9f7}
+.triage-actions [role=status]{font-size:12px;color:#486179}
+.triage-table th,.triage-table td{white-space:normal}

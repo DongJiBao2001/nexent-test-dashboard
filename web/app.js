@@ -1,4 +1,5 @@
 // Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
+import {CATEGORY, STATUS, api as triageAPI, batchCounts, canTriage, showEditor} from './triage.js';
 const LABELS = {
   PASS: '通过', FAIL: '失败', AUTOMATION_ERROR: '自动化异常', TIMEOUT: '超时',
   BLOCKED: '阻断', BLOCKED_BY_DEPENDENCY: '依赖阻断', CLEANUP_FAILED: '清理失败',
@@ -16,7 +17,8 @@ const EXCLUDED = new Set(['PASS', 'RETIRED', 'SKIPPED_BY_POLICY', 'SKIPPED']);
 const DOMAINS = { skill:'Skill仓库',mcp:'MCP仓库',agent_repository:'Agent仓库',knowledge:'知识库',
   model:'模型管理',evaluation:'智能体评估',system:'系统管理',memory:'记忆系统',runtime:'智能体运行',
   context:'上下文工程',task:'定时任务',agent_config:'智能体开发配置',sandbox:'沙箱',deployment:'安装部署 / 升级' };
-const VIEWS = {overview:'全量测试总览',history:'历史测试批次',cases:'用例执行明细',owners:'责任田视图',compare:'批次对比',launches:'Daily 启动记录'};
+const VIEWS = {overview:'全量测试总览',history:'历史测试批次',cases:'用例执行明细',owners:'责任田视图',compare:'批次对比',triage:'问题统计',launches:'Daily 启动记录'};
+const TRIAGE_LABEL = {...CATEGORY, ...STATUS};
 const KINDS = {daily:'正式全量',targeted:'定向补跑',recovery:'恢复验证',unknown:'类型未确认'};
 const STAGE_NAMES = ['构建部署','组件契约','接口契约','集成测试','浏览器流程','可靠性验证','报告收口'];
 
@@ -29,7 +31,7 @@ export function filterValues(value) {
 }
 export function filterCaseRows(rows,filters) {
   const query=String(filters.q||'').toLowerCase();
-  const matches=Object.fromEntries(['stage','owner','result'].map(key=>[key,new Set(filterValues(filters[key]))]));
+  const matches=Object.fromEntries(['stage','owner','result','causeCategory','triageStatus'].map(key=>[key,new Set(filterValues(filters[key]))]));
   return rows.filter(row=>(!filters.onlyFailed||!EXCLUDED.has(row.result))
     &&Object.entries(matches).every(([key,values])=>!values.size||values.has(row[key]))
     &&(!query||[row.case_id,row.title,row.feature_id,row.module,row.reason,row.author].join(' ').toLowerCase().includes(query)));
@@ -39,7 +41,7 @@ export function changeCaseFilter(filters,key,value,checked) {
   if(key==='onlyFailed'){
     next.onlyFailed=checked;
     if(checked)next.result=filterValues(next.result).filter(result=>!EXCLUDED.has(result));
-  }else if(['stage','owner','result'].includes(key)){
+  }else if(['stage','owner','result','causeCategory','triageStatus'].includes(key)){
     const values=new Set(filterValues(next[key]));
     if(checked)values.add(value);else values.delete(value);
     next[key]=[...values];
@@ -47,14 +49,15 @@ export function changeCaseFilter(filters,key,value,checked) {
   }
   return next;
 }
-const FILTER_TITLES={stage:'阶段',owner:'责任人',result:'结果'};
+const FILTER_TITLES={stage:'阶段',owner:'责任人',result:'结果',causeCategory:'原因分类',triageStatus:'处理状态'};
+const filterLabel = value => TRIAGE_LABEL[value] || LABELS[value] || value;
 export function multiFilterTitle(key,selected) {
   const values=filterValues(selected);
-  return FILTER_TITLES[key]+' · '+(values.length===0?'全部':values.length===1?(LABELS[values[0]]||values[0]):'已选 '+values.length);
+  return FILTER_TITLES[key]+' · '+(values.length===0?'全部':values.length===1?filterLabel(values[0]):'已选 '+values.length);
 }
 export function multiFilterHTML(key,values,selected) {
   const chosen=new Set(filterValues(selected)),title=FILTER_TITLES[key];
-  return `<details class="multi-filter" data-multi-key="${e(key)}"><summary aria-label="按${title}筛选（可多选）"><span data-filter-title>${e(multiFilterTitle(key,selected))}</span><span class="multi-chevron" aria-hidden="true">⌄</span></summary><div class="multi-menu"><div class="multi-menu-head"><span>${title} · 可多选</span><button type="button" class="text-link" data-clear-filter="${e(key)}">清空</button></div><div class="multi-options">${values.map(value=>`<label><input type="checkbox" data-multi-filter="${e(key)}" value="${e(value)}" aria-label="${title}：${e(LABELS[value]||value)}" ${chosen.has(value)?'checked':''}><span>${e(LABELS[value]||value)}</span></label>`).join('')}</div></div></details>`;
+  return `<details class="multi-filter" data-multi-key="${e(key)}"><summary aria-label="按${title}筛选（可多选）"><span data-filter-title>${e(multiFilterTitle(key,selected))}</span><span class="multi-chevron" aria-hidden="true">⌄</span></summary><div class="multi-menu"><div class="multi-menu-head"><span>${title} · 可多选</span><button type="button" class="text-link" data-clear-filter="${e(key)}">清空</button></div><div class="multi-options">${values.map(value=>`<label><input type="checkbox" data-multi-filter="${e(key)}" value="${e(value)}" aria-label="${title}：${e(filterLabel(value))}" ${chosen.has(value)?'checked':''}><span>${e(filterLabel(value))}</span></label>`).join('')}</div></div></details>`;
 }
 function syncCaseFilterControls() {
   document.querySelectorAll('[data-multi-key]').forEach(menu=>{
@@ -81,7 +84,10 @@ export function routingBannerHTML(routing, coverage={}) {
 }
 function viewCases(){return state.batch.cases.map(row=>{
   const display=responsibilityFor(row);
-  return {...row,owner:display.owner,domain:display.domain,display_responsibility:display};
+  const triage=state.triage?.records[row.case_id];
+  return {...row,owner:display.owner,domain:display.domain,display_responsibility:display,triage,
+    causeCategory:canTriage(row.result)?((triage?.status!=='PENDING' && triage?.category)||'PENDING'):'',
+    triageStatus:canTriage(row.result)?triage?.status||'PENDING':''};
 });}
 export function csvCell(value) {
   let string = String(value ?? '').replace(/[\r\n]+/g, ' ');
@@ -188,6 +194,7 @@ export function compareCases(before, after) {
 }
 
 const state = {index:null,batch:null,selected:null,view:'overview',cache:new Map(),page:0,
+  triage:null,triageError:'',stats:{from:'',to:'',category:'',offset:0},
   selectedCases:new Set(),bulk:null,
   filters:{q:'',stage:[],owner:[],result:[],onlyFailed:true},historyKind:'daily',historyFilters:{from:'',to:'',status:'',branch:''},compareId:null,compareRows:[],compareType:'',comparePage:0,loading:false};
 const $ = selector => document.querySelector(selector);
@@ -220,10 +227,16 @@ async function batchData(id) {
 }
 async function selectBatch(id,view) {
   if (!state.index.batches.some(b=>b.id===id)) return;
-  if(state.selected!==id)state.selectedCases.clear();
+  if(state.selected!==id){state.selectedCases.clear();state.triage=null;state.triageError='';}
   state.selected=id;state.page=0;if(view)state.view=view;bookmark();
   $('#content').innerHTML='<div class="loading"><span class="spinner"></span><p>正在读取批次快照…</p></div>';
-  try {const data=await batchData(id);if(state.selected!==id)return;state.batch=data;render();}
+  try {
+    const [data,triage]=await Promise.all([batchData(id),triageAPI('batch',{batch:id}).catch(error=>error)]);
+    if(state.selected!==id)return;
+    state.batch=data;state.triage=triage instanceof Error?null:triage;
+    state.triageError=triage instanceof Error?triage.message:'';
+    render();
+  }
   catch(error){$('#content').innerHTML=empty('无法加载这个批次',error.message);}
 }
 async function refresh(initial=false) {
@@ -298,7 +311,7 @@ function ownersPanel() {
   return `<section class="panel"><div class="panel-head"><h2>未通过 · 责任田分布</h2><button class="text-link" data-view="owners">全部责任田 →</button></div><div class="panel-body">${groups.length?groups.map(g=>`<div class="owner-row"><button data-owner="${e(g.owner)}">${e(g.owner==='Unassigned'?'未分配':g.owner)}</button><svg viewBox="0 0 100 7" preserveAspectRatio="none" role="img" aria-label="${e(g.owner)} ${g.failed} 条"><rect width="${g.failed/max*100}" height="7" rx="3" fill="${g.owner==='Unassigned'||g.owner==='未分配'?'#a6b7c9':'#74b9b1'}"/></svg><b>${g.failed}</b></div>`).join(''):empty('没有未通过用例')}<div class="chart-legend">按责任田映射分组，不代表缺陷归因。</div></div></section>`;
 }
 function caseRows(rows,selectable=false) {
-  return rows.map(r=>`<tr>${selectable?`<td class="case-select"><input type="checkbox" data-select-case="${e(r.case_id)}" aria-label="选择用例 ${e(r.case_id)}" ${state.selectedCases.has(r.case_id)?'checked':''}></td>`:''}<td><button class="case-id" data-case="${e(r.case_id)}">${e(r.case_id)}</button><span class="case-title" title="${e(r.title)}">${e(r.title)}</span></td><td>${e(r.stage)}</td><td>${pill(r.result)}</td><td class="owner-cell">${e(r.owner==='Unassigned'?'未分配':r.owner)}<small>${e(domain(r.domain))}</small></td><td>${e(elapsed(r.duration))}</td><td><button class="text-link" data-case="${e(r.case_id)}">详情 ↗</button></td></tr>`).join('');
+  return rows.map(r=>`<tr>${selectable?`<td class="case-select"><input type="checkbox" data-select-case="${e(r.case_id)}" aria-label="选择用例 ${e(r.case_id)}" ${state.selectedCases.has(r.case_id)?'checked':''}></td>`:''}<td><button class="case-id" data-case="${e(r.case_id)}">${e(r.case_id)}</button><span class="case-title" title="${e(r.title)}">${e(r.title)}</span></td><td>${e(r.stage)}</td><td>${pill(r.result)}</td>${selectable?`<td>${e(causeLabel(r))}</td><td>${e(state.triage&&r.triageStatus?STATUS[r.triageStatus]:'—')}</td>`:''}<td class="owner-cell">${e(r.owner==='Unassigned'?'未分配':r.owner)}<small>${e(domain(r.domain))}</small></td><td>${e(elapsed(r.duration))}</td><td><button class="text-link" data-case="${e(r.case_id)}">详情 ↗</button></td></tr>`).join('');
 }
 const tableHead='<thead><tr><th>用例 / 检查项</th><th>阶段</th><th>执行结果</th><th>负责人</th><th>耗时</th><th>证据</th></tr></thead>';
 function failurePreview() {
@@ -313,15 +326,108 @@ function closurePanel() {
 function filteredCases() {
   return filterCaseRows(viewCases(),state.filters);
 }
+function causeLabel(row) {
+  if (!row.causeCategory) return '—';
+  return state.triage ? filterLabel(row.causeCategory) : '暂不可用';
+}
+function retestBatch(record) {
+  try {return JSON.parse(record?.verification || 'null')?.batch || '';} catch {return '';}
+}
+function batchTriagePanel() {
+  if (!state.triage) return `<section class="panel"><div class="panel-head"><h2>失败归因</h2></div>
+    <div class="panel-body">${e(state.triageError||'暂不可用')}</div></section>`;
+  const counts=batchCounts(state.batch.cases,state.triage.records);
+  const total=Object.values(counts).reduce((a,b)=>a+b,0);
+  const done=total-(counts.PENDING||0);
+  const deployment=state.triage.records['@deployment'];
+  return `<section class="panel"><div class="panel-head"><h2>本批次原因分布</h2><span class="sub">已确认 ${done} / ${total} 条用例记录</span></div>
+    <div class="triage-counts">${Object.entries({PENDING:STATUS.PENDING,...CATEGORY}).map(([key,label])=>
+      `<button class="button" data-batch-cause="${e(key)}">${e(label)} <b>${counts[key]||0}</b></button>`).join('')}
+      ${state.triage.deployment_review?`<button class="button" data-case="@deployment">D0 分析 · ${e(STATUS[deployment?.status]||STATUS.PENDING)}</button>`:''}</div>
+    <div class="hint">按用例记录计数。D0 单独登记。${total?' 本批次归因完成率 '+Math.round(done/total*100)+'%。':''}</div></section>`;
+}
+
+function statsView() {
+  const filters=state.stats;
+  return `<section class="panel"><div class="panel-head"><h2>跨批次问题统计</h2></div>
+    <div class="filters triage-controls"><label>从 <input type="date" data-stats="from" value="${e(filters.from)}"></label>
+    <label>到 <input type="date" data-stats="to" value="${e(filters.to)}"></label></div>
+    <div id="triage-stats"></div><div class="hint">日期按批次开始时间（北京时间）。同一问题跨批次只计一次，统计使用当前已确认的归因。部署中断按一条 D0 记录计数。</div></section>`;
+}
+
+async function updateStats() {
+  const target=$('#triage-stats');
+  if (!target) return;
+  const filters={...state.stats};
+  target.textContent='正在读取问题统计…';
+  try {
+    const data=await triageAPI('stats',filters);
+    if (!target.isConnected || Object.keys(filters).some(k=>filters[k]!==state.stats[k])) return;
+    const all=Object.values(data.counts).reduce((sum,r)=>({issues:sum.issues+r.issues,records:sum.records+r.records}),{issues:0,records:0});
+    const buttons=Object.entries({'':'全部分类',...CATEGORY}).map(([key,label])=>{
+      const value=key?data.counts[key]||{issues:0,records:0}:all;
+      return `<button class="button" data-stats-category="${e(key)}" aria-pressed="${filters.category===key}">${e(label)} · ${value.issues} 个问题 / ${value.records} 条记录</button>`;
+    }).join('');
+    target.innerHTML=`<div class="triage-counts">${buttons}</div>${data.issues.length?`<div class="table-wrap"><table class="triage-table">
+      <thead><tr><th>问题</th><th>原因分类</th><th>处理状态</th><th>影响记录</th></tr></thead>
+      <tbody>${data.issues.map(issue=>`<tr><td><button class="text-link" data-show-issue="${issue.id}">#${issue.id} · ${e(issue.title)}</button></td>
+      <td>${e(CATEGORY[issue.category])}</td><td>${e(STATUS[issue.status])}</td><td>${issue.records}</td></tr>`).join('')}</tbody></table></div>`:empty('所选范围暂无已确认的问题')}
+      <div class="pagination"><span>第 ${Math.floor(filters.offset/50)+1} 页</span><div>
+      <button class="button" data-stats-page="-50" ${filters.offset?'':'disabled'}>上一页</button>
+      <button class="button" data-stats-page="50" ${data.more?'':'disabled'}>下一页</button></div></div>`;
+  } catch (error) {if(target.isConnected)target.textContent=error.message;}
+}
+
+async function openRecord(batch,id) {
+  if ($('#detail-dialog').open) $('#detail-dialog').close();
+  await selectBatch(batch,'cases');
+  if (state.batch?.id===batch) detail(id);
+  else toast('当前看板没有这条历史批次快照');
+}
+
+async function issueOccurrences(id) {
+  const body=$('#detail-body');
+  body.innerHTML=`<div class="dialog-head"><h2>问题 #${e(id)} 的影响记录</h2>
+    <button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body" id="issue-records">正在读取…</div>`;
+  $('#detail-dialog').showModal();
+  const target=$('#issue-records');
+  try {
+    const {rows,more}=await triageAPI('occurrences',{issue:id,from:state.stats.from,to:state.stats.to});
+    if (!target.isConnected) return;
+    target.innerHTML=rows.map(row=>`<p><button class="text-link" data-record-batch="${e(row.batch)}" data-record-case="${e(row.case_id)}">
+      ${e(row.batch_day)} · ${e(row.case_id==='@deployment'?'D0 构建／部署／预检':row.case_id)}</button></p>`).join('')+
+      (more?'<p>最多显示 200 条。可缩小日期范围继续查看。</p>':'');
+  } catch (error) {if(target.isConnected)target.textContent=error.message;}
+}
+
+function attachTriage(container,id) {
+  const batch=state.batch;
+  if (!state.triage) return;
+  const editor=document.createElement('section');
+  editor.className='detail-section';
+  container.append(editor);
+  showEditor(editor,{batch,caseId:id,record:state.triage.records[id],batches:state.index.batches,openRecord,formatTime:formatDate,
+    onSave:async saved=>{
+      if (state.batch?.id!==batch.id || !editor.isConnected) return;
+      for (const [caseId,record] of Object.entries(state.triage.records)) {
+        if (record.id===saved.id)state.triage.records[caseId]={...saved,occurrence_version:record.occurrence_version};
+      }
+      state.triage.records[id]=saved;
+      render();
+      editor.remove();
+      attachTriage(container,id);
+      toast('失败分析已保存');
+    }});
+}
 function casesView() {
   const owners=[...new Set(viewCases().map(r=>r.owner))].sort(),results=[...new Set(state.batch.cases.map(r=>r.result))].sort();
 
-  return `${meta()}<section class="panel case-panel"><div class="panel-head"><h2>用例执行明细</h2><span class="sub">支持 Case-ID、标题、Feature 和 Git 修改者检索</span></div><div class="filters"><input type="search" data-filter="q" value="${e(state.filters.q)}" placeholder="搜索用例 / Feature / 修改者" aria-label="搜索用例">${multiFilterHTML('stage',['D1','D2','D3','D4','D5'],state.filters.stage)}${multiFilterHTML('owner',owners,state.filters.owner)}${multiFilterHTML('result',results,state.filters.result)}<label><input type="checkbox" data-filter="onlyFailed" ${state.filters.onlyFailed?'checked':''}>仅未通过</label><div class="filter-actions"><button class="button" data-action="copy-list">复制清单</button><button class="button primary" data-action="export">↓ 导出 CSV</button></div></div><div id="case-table"></div><div class="hint">CSV 采用 UTF-8 编码并防止公式注入。原因分类保持“待分析”，不会把自动化异常直接认定为环境故障。</div></section>`;
+  return `${meta()}<section class="panel case-panel"><div class="panel-head"><h2>用例执行明细</h2><span class="sub">支持 Case-ID、标题、Feature 和 Git 修改者检索</span></div><div class="filters"><input type="search" data-filter="q" value="${e(state.filters.q)}" placeholder="搜索用例 / Feature / 修改者" aria-label="搜索用例">${multiFilterHTML('stage',['D1','D2','D3','D4','D5'],state.filters.stage)}${multiFilterHTML('owner',owners,state.filters.owner)}${multiFilterHTML('result',results,state.filters.result)}${state.triage?multiFilterHTML('causeCategory',['PENDING',...Object.keys(CATEGORY)],state.filters.causeCategory)+multiFilterHTML('triageStatus',Object.keys(STATUS),state.filters.triageStatus):''}<label><input type="checkbox" data-filter="onlyFailed" ${state.filters.onlyFailed?'checked':''}>仅未通过</label><div class="filter-actions"><button class="button" data-action="copy-list">复制清单</button><button class="button primary" data-action="export">↓ 导出 CSV</button></div></div><div id="case-table"></div><div class="hint">点右侧「详情」填写原因和处理结果。</div></section>`;
 }
 function updateCaseTable() {
   const rows=filteredCases(),size=25;state.page=Math.max(0,Math.min(state.page,Math.ceil(rows.length/size)-1));
   const page=rows.slice(state.page*size,(state.page+1)*size);
-  const head=tableHead.replace('<tr>',`<tr><th><input type="checkbox" id="select-page-cases" aria-label="选择当前页用例" ${page.length&&page.every(r=>state.selectedCases.has(r.case_id))?'checked':''}></th>`);
+  const head=tableHead.replace('<th>执行结果</th>','<th>执行结果</th><th>原因分类</th><th>处理状态</th>').replace('<tr>',`<tr><th><input type="checkbox" id="select-page-cases" aria-label="选择当前页用例" ${page.length&&page.every(r=>state.selectedCases.has(r.case_id))?'checked':''}></th>`);
   $('#case-table').innerHTML=`<div class="bulk-toolbar"><span>已选 ${state.selectedCases.size} 条（跨页保留，仅限本批次）</span><button class="button" data-action="clear-selection" ${state.selectedCases.size?'':'disabled'}>清空勾选</button><button class="button" data-action="bulk-selected" ${state.selectedCases.size?'':'disabled'}>下载勾选用例证据</button><button class="button primary" data-action="bulk-filtered" ${rows.length?'':'disabled'}>下载筛选结果证据（${rows.length} 条）</button></div><div class="table-wrap">${rows.length?`<table>${head}<tbody>${caseRows(page,true)}</tbody></table>`:empty('没有匹配的用例','可以切换结果、负责人，或关闭“仅未通过”。')}</div><div class="pagination"><span>共 ${rows.length} 条 · 每页 ${size} 条</span><div><button class="button" data-page="-1" ${state.page===0?'disabled':''}>上一页</button><span>${rows.length?state.page+1:0} / ${Math.ceil(rows.length/size)}</span><button class="button" data-page="1" ${(state.page+1)*size>=rows.length?'disabled':''}>下一页</button></div></div>`;
 }
 function historyView() {
@@ -367,14 +473,21 @@ async function updateCompare() {
   }catch(error){$('#compare-results').innerHTML=empty('无法完成对比',error.message);}
 }
 function detail(id) {
+  if (id==='@deployment' && state.triage?.deployment_review) {
+    $('#detail-body').innerHTML='<div class="dialog-head"><h2>D0 构建／部署／预检</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"></div>';
+    attachTriage($('#detail-body .dialog-body'),id);
+    if (!$('#detail-dialog').open)$('#detail-dialog').showModal();
+    return;
+  }
   const r=state.batch.cases.find(c=>c.case_id===id);if(!r)return;
   const field=(name,value)=>`<div><dt>${name}</dt><dd>${e(value)}</dd></div>`;
-  $('#detail-body').innerHTML=`<div class="dialog-head"><div><h2 class="mono">${e(r.case_id)}</h2><p>${e(r.title)}</p></div><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"><dl class="detail-grid">${field('阶段 / 部署分组',r.stage+' / '+r.profile)}${field('执行结果',LABELS[r.result]||r.result)}${field('负责人',responsibilityFor(r).owner)}${field('责任模块',domain(responsibilityFor(r).domain))}${field('Git 最后修改者（不是缺陷归因）',r.author)}${field('相关提交',r.commit || '未记录')}${field('用例耗时',elapsed(r.duration))}${field('执行时间',formatDate(r.executed_at,true))}${field('验收映射',LABELS[r.acceptance]||r.acceptance)}${field('语义审查',LABELS[r.semantic_review]||r.semantic_review)}</dl><div class="detail-section"><h3>诊断摘要 · 原因待分析</h3><p>${e(r.reason)}</p></div><div class="detail-section"><h3>责任田依据</h3><p>${e(responsibilityFor(r).basis)}</p></div><div class="detail-section"><h3>Local evidence</h3>${r.evidence.map(p=>`<div class="evidence-path">${e(p)}</div>`).join('')}<button class="button" data-action="copy-evidence" data-id="${e(r.case_id)}">复制证据路径</button><p>路径在 Ubuntu 上。下方可下载允许类型的证据；配置、密钥和原始输入不提供下载，也不声称已同步。</p></div></div>`;
+  $('#detail-body').innerHTML=`<div class="dialog-head"><div><h2 class="mono">${e(r.case_id)}</h2><p>${e(r.title)}</p></div><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"><dl class="detail-grid">${field('阶段 / 部署分组',r.stage+' / '+r.profile)}${field('执行结果',LABELS[r.result]||r.result)}${field('负责人',responsibilityFor(r).owner)}${field('责任模块',domain(responsibilityFor(r).domain))}${field('Git 最后修改者（不是缺陷归因）',r.author)}${field('相关提交',r.commit || '未记录')}${field('用例耗时',elapsed(r.duration))}${field('执行时间',formatDate(r.executed_at,true))}${field('验收映射',LABELS[r.acceptance]||r.acceptance)}${field('语义审查',LABELS[r.semantic_review]||r.semantic_review)}</dl><div class="detail-section"><h3>执行诊断摘要</h3><p>${e(r.reason)}</p></div><div class="detail-section"><h3>责任田依据</h3><p>${e(responsibilityFor(r).basis)}</p></div><div class="detail-section"><h3>Local evidence</h3>${r.evidence.map(p=>`<div class="evidence-path">${e(p)}</div>`).join('')}<button class="button" data-action="copy-evidence" data-id="${e(r.case_id)}">复制证据路径</button><p>路径在 Ubuntu 上。下方可下载允许类型的证据；配置、密钥和原始输入不提供下载，也不声称已同步。</p></div></div>`;
   const section=document.createElement('section');
   section.className='detail-section';
   section.innerHTML=`<h3>测试机证据下载</h3><p>查看并下载当前用例在测试机上的证据。</p><button class="button" data-action="load-evidence">查看可下载证据</button><div id="evidence-files" data-batch="${e(state.batch.id)}" data-case="${e(id)}"></div>`;
   $('#detail-body .dialog-body').append(section);
-  $('#detail-dialog').showModal();
+  if (canTriage(r.result)) attachTriage($('#detail-body .dialog-body'),id);
+  if (!$('#detail-dialog').open)$('#detail-dialog').showModal();
 }
 async function loadEvidence() {
   const container=$('#evidence-files');if(!container)return;
@@ -483,17 +596,18 @@ function render() {
   if(state.selected)$('#batch-select').value=state.selected;
   renderBanners();
   if(!state.batch && !['history','launches'].includes(state.view)){$('#content').innerHTML=empty('还没有可展示的测试批次','独立采集器会在读取到报告后更新此页。');return;}
-  const views={overview:()=>`${meta()}${metrics()}${stagePanel()}<div class="two-col">${trendPanel()}${ownersPanel()}</div>${failurePreview()}${closurePanel()}`,
-    cases:casesView,history:historyView,owners:ownersView,launches:launchesView,compare:compareView};
+  const views={overview:()=>`${meta()}${metrics()}${stagePanel()}<div class="two-col">${trendPanel()}${ownersPanel()}</div>${batchTriagePanel()}${failurePreview()}${closurePanel()}`,
+    cases:()=>batchTriagePanel()+casesView(),history:historyView,owners:ownersView,launches:launchesView,compare:compareView,triage:statsView};
   $('#content').innerHTML=(views[state.view]||views.overview)();
   if(state.view==='cases')updateCaseTable();
   if(state.view==='history')updateHistoryTable();
   if(state.view==='compare')updateCompare();
+  if(state.view==='triage')updateStats();
 }
 function exportCSV() {
   const rows=filteredCases();
-  const headers=['批次','产品SHA','负责人','责任模块','阶段','Case-ID','用例名称','执行结果','原因分类','脱敏摘要','Git最后修改者','提交','验收状态','耗时秒','执行时间（北京）','Local evidence','分配依据','映射SHA256','映射Git基点','映射未提交'];
-  const values=rows.map(r=>{const source=state.batch.routing_source||{};return [state.batch.batch,state.batch.head,r.owner,domain(r.domain),r.stage,r.case_id,r.title,r.result,r.cause,r.reason,r.author,r.commit,r.acceptance,r.duration,formatDate(r.executed_at,true),r.evidence.join(' | '),responsibilityFor(r).basis,source.payload_sha256||'',source.head||'',String(source.uncommitted??'')];});
+  const headers=['批次','产品SHA','负责人','责任模块','阶段','Case-ID','用例名称','执行结果','原因分类','处理状态','问题编号','原因说明','处理结果','修复或证据引用','复测批次','脱敏摘要','Git最后修改者','提交','验收状态','耗时秒','执行时间（北京）','Local evidence','分配依据','映射SHA256','映射Git基点','映射未提交'];
+  const values=rows.map(r=>{const source=state.batch.routing_source||{};return [state.batch.batch,state.batch.head,r.owner,domain(r.domain),r.stage,r.case_id,r.title,r.result,causeLabel(r),STATUS[r.triageStatus]||'',r.triage?.id||'',r.triage?.reason||'',r.triage?.resolution||'',r.triage?.reference||'',retestBatch(r.triage),r.reason,r.author,r.commit,r.acceptance,r.duration,formatDate(r.executed_at,true),r.evidence.join(' | '),responsibilityFor(r).basis,source.payload_sha256||'',source.head||'',String(source.uncommitted??'')];});
   const blob=new Blob(['\ufeff'+[headers,...values].map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'});
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`nexent-${state.batch.id}-cases.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(`已导出 ${rows.length} 条用例`);
 }
@@ -512,6 +626,17 @@ function bind() {
     if(target.dataset.batch)selectBatch(target.dataset.batch,'overview');
     if(target.dataset.owner){state.filters={q:'',stage:[],owner:[target.dataset.owner],result:[],onlyFailed:true};state.page=0;state.view='cases';bookmark();render();}
     if(target.dataset.case)detail(target.dataset.case);
+    if(target.dataset.batchCause){
+      state.filters={q:'',stage:[],owner:[],result:[],onlyFailed:true,triageStatus:[],
+        causeCategory:[target.dataset.batchCause]};
+      state.page=0;state.view='cases';bookmark();render();
+    }
+    if(target.hasAttribute('data-stats-category')){
+      state.stats.category=target.dataset.statsCategory;state.stats.offset=0;updateStats();
+    }
+    if(target.dataset.statsPage){state.stats.offset+=Number(target.dataset.statsPage);updateStats();}
+    if(target.dataset.showIssue)issueOccurrences(target.dataset.showIssue);
+    if(target.dataset.recordBatch)openRecord(target.dataset.recordBatch,target.dataset.recordCase);
     if(target.dataset.page){state.page+=Number(target.dataset.page);updateCaseTable();}
     if(target.hasAttribute('data-compare-type')){state.compareType=target.dataset.compareType;state.comparePage=0;updateCompare();}
     if(target.dataset.comparePage){state.comparePage+=Number(target.dataset.comparePage);updateCompare();}
@@ -544,6 +669,9 @@ function bind() {
     if(filter){
       state.filters=changeCaseFilter(state.filters,filter,event.target.value,event.target.checked);
       state.page=0;syncCaseFilterControls();updateCaseTable();
+    }
+    if(event.target.dataset.stats){
+      state.stats[event.target.dataset.stats]=event.target.value;state.stats.offset=0;updateStats();
     }
     if(event.target.dataset.filter==='onlyFailed'){
       state.filters=changeCaseFilter(state.filters,'onlyFailed',null,event.target.checked);

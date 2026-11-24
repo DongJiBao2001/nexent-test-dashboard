@@ -34,11 +34,12 @@ services:
       - /home/jason/nexent-test-dashboard/routing:/routing:ro
   web:
     <<: *common
-    command: [dashboard.server, --web, /app/web, --data, /data, --evidence, /evidence, --host, 0.0.0.0, --port, "8080"]
+    command: [dashboard.server, --web, /app/web, --data, /data, --evidence, /evidence, --triage-db, /triage/triage.sqlite3, --host, 0.0.0.0, --port, "8080"]
     ports: ["127.0.0.1:18130:8080"]
     volumes:
       - /home/jason/nexent-test-dashboard/data:/data:ro
       - /home/jason/nexent-test-suite/runs/repository-daily:/evidence:ro
+      - /home/jason/nexent-test-dashboard/triage:/triage
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
       interval: 30s
