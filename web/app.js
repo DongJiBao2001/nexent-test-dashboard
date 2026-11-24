@@ -352,7 +352,7 @@ function statsView() {
   return `<section class="panel"><div class="panel-head"><h2>跨批次问题统计</h2></div>
     <div class="filters triage-controls"><label>从 <input type="date" data-stats="from" value="${e(filters.from)}"></label>
     <label>到 <input type="date" data-stats="to" value="${e(filters.to)}"></label></div>
-    <div id="triage-stats"></div><div class="hint">日期按批次开始时间（北京时间）。同一问题跨批次只计一次，统计使用当前已确认的归因。部署中断按一条 D0 记录计数。</div></section>`;
+    <div id="triage-stats"></div><div class="hint">按北京时间筛选批次。相同问题单编号跨批次合并；未关联问题单的已确认记录单列。部署中断按一条 D0 记录计数。</div></section>`;
 }
 
 async function updateStats() {
@@ -363,15 +363,21 @@ async function updateStats() {
   try {
     const data=await triageAPI('stats',filters);
     if (!target.isConnected || Object.keys(filters).some(k=>filters[k]!==state.stats[k])) return;
-    const all=Object.values(data.counts).reduce((sum,r)=>({issues:sum.issues+r.issues,records:sum.records+r.records}),{issues:0,records:0});
-    const buttons=Object.entries({'':'全部分类',...CATEGORY}).map(([key,label])=>{
-      const value=key?data.counts[key]||{issues:0,records:0}:all;
+    const zero={issues:0,records:0,unlinked:0};
+    const all=Object.values(data.counts).reduce((sum,r)=>({issues:sum.issues+r.issues,records:sum.records+r.records,
+      unlinked:sum.unlinked+r.unlinked}),zero);
+    const categories={...CATEGORY,CONFLICT:'归因待核对'};
+    const buttons=Object.entries({'':'全部分类',...categories}).filter(([key])=>
+      key!=='CONFLICT'||data.counts.CONFLICT||filters.category===key).map(([key,label])=>{
+      const value=key?data.counts[key]||zero:all;
       return `<button class="button" data-stats-category="${e(key)}" aria-pressed="${filters.category===key}">${e(label)} · ${value.issues} 个问题 / ${value.records} 条记录</button>`;
     }).join('');
-    target.innerHTML=`<div class="triage-counts">${buttons}</div>${data.issues.length?`<div class="table-wrap"><table class="triage-table">
-      <thead><tr><th>问题</th><th>原因分类</th><th>处理状态</th><th>影响记录</th></tr></thead>
-      <tbody>${data.issues.map(issue=>`<tr><td><button class="text-link" data-show-issue="${issue.id}">#${issue.id} · ${e(issue.title)}</button></td>
-      <td>${e(CATEGORY[issue.category])}</td><td>${e(STATUS[issue.status])}</td><td>${issue.records}</td></tr>`).join('')}</tbody></table></div>`:empty('所选范围暂无已确认的问题')}
+    const active=filters.category?data.counts[filters.category]||zero:all;
+    target.innerHTML=`<div class="triage-counts">${buttons}<span class="sub">未关联问题单 ${active.unlinked} 条</span></div>
+      ${data.issues.length?`<div class="table-wrap"><table class="triage-table">
+      <thead><tr><th>问题单</th><th>原因分类</th><th>处理状态</th><th>影响记录</th></tr></thead>
+      <tbody>${data.issues.map(issue=>`<tr><td><button class="text-link" data-show-issue="${issue.id}" data-issue-label="${e(issue.issue_number||'未关联问题单')}">${e(issue.issue_number||'未关联问题单')} · ${e(issue.title)}</button></td>
+      <td>${e(categories[issue.category])}</td><td>${e(STATUS[issue.status]||'状态不一致')}</td><td>${issue.records}</td></tr>`).join('')}</tbody></table></div>`:empty('所选范围暂无已确认的问题')}
       <div class="pagination"><span>第 ${Math.floor(filters.offset/50)+1} 页</span><div>
       <button class="button" data-stats-page="-50" ${filters.offset?'':'disabled'}>上一页</button>
       <button class="button" data-stats-page="50" ${data.more?'':'disabled'}>下一页</button></div></div>`;
@@ -385,9 +391,9 @@ async function openRecord(batch,id) {
   else toast('当前看板没有这条历史批次快照');
 }
 
-async function issueOccurrences(id) {
+async function issueOccurrences(id,label) {
   const body=$('#detail-body');
-  body.innerHTML=`<div class="dialog-head"><h2>问题 #${e(id)} 的影响记录</h2>
+  body.innerHTML=`<div class="dialog-head"><h2>${e(label)} · 影响记录</h2>
     <button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body" id="issue-records">正在读取…</div>`;
   $('#detail-dialog').showModal();
   const target=$('#issue-records');
@@ -606,8 +612,8 @@ function render() {
 }
 function exportCSV() {
   const rows=filteredCases();
-  const headers=['批次','产品SHA','负责人','责任模块','阶段','Case-ID','用例名称','执行结果','原因分类','处理状态','问题编号','原因说明','处理结果','修复或证据引用','复测批次','脱敏摘要','Git最后修改者','提交','验收状态','耗时秒','执行时间（北京）','Local evidence','分配依据','映射SHA256','映射Git基点','映射未提交'];
-  const values=rows.map(r=>{const source=state.batch.routing_source||{};return [state.batch.batch,state.batch.head,r.owner,domain(r.domain),r.stage,r.case_id,r.title,r.result,causeLabel(r),STATUS[r.triageStatus]||'',r.triage?.id||'',r.triage?.reason||'',r.triage?.resolution||'',r.triage?.reference||'',retestBatch(r.triage),r.reason,r.author,r.commit,r.acceptance,r.duration,formatDate(r.executed_at,true),r.evidence.join(' | '),responsibilityFor(r).basis,source.payload_sha256||'',source.head||'',String(source.uncommitted??'')];});
+  const headers=['批次','产品SHA','负责人','责任模块','阶段','Case-ID','用例名称','执行结果','原因分类','处理状态','问题单编号','看板记录编号','原因说明','处理结果','修复或证据引用','复测批次','脱敏摘要','Git最后修改者','提交','验收状态','耗时秒','执行时间（北京）','Local evidence','分配依据','映射SHA256','映射Git基点','映射未提交'];
+  const values=rows.map(r=>{const source=state.batch.routing_source||{};return [state.batch.batch,state.batch.head,r.owner,domain(r.domain),r.stage,r.case_id,r.title,r.result,causeLabel(r),STATUS[r.triageStatus]||'',r.triage?.issue_number||'',r.triage?.id||'',r.triage?.reason||'',r.triage?.resolution||'',r.triage?.reference||'',retestBatch(r.triage),r.reason,r.author,r.commit,r.acceptance,r.duration,formatDate(r.executed_at,true),r.evidence.join(' | '),responsibilityFor(r).basis,source.payload_sha256||'',source.head||'',String(source.uncommitted??'')];});
   const blob=new Blob(['\ufeff'+[headers,...values].map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'});
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`nexent-${state.batch.id}-cases.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(`已导出 ${rows.length} 条用例`);
 }
@@ -635,7 +641,7 @@ function bind() {
       state.stats.category=target.dataset.statsCategory;state.stats.offset=0;updateStats();
     }
     if(target.dataset.statsPage){state.stats.offset+=Number(target.dataset.statsPage);updateStats();}
-    if(target.dataset.showIssue)issueOccurrences(target.dataset.showIssue);
+    if(target.dataset.showIssue)issueOccurrences(target.dataset.showIssue,target.dataset.issueLabel);
     if(target.dataset.recordBatch)openRecord(target.dataset.recordBatch,target.dataset.recordCase);
     if(target.dataset.page){state.page+=Number(target.dataset.page);updateCaseTable();}
     if(target.hasAttribute('data-compare-type')){state.compareType=target.dataset.compareType;state.comparePage=0;updateCompare();}

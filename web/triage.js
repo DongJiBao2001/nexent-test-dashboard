@@ -38,31 +38,36 @@ function options(values, selected) {
 
 export function showEditor(container, {batch, caseId, record, batches, onSave, openRecord, formatTime}) {
   const linked = record?.id;
+  let action = 'save';
   let verification;
   try { verification = JSON.parse(record?.verification || 'null'); } catch { verification = null; }
   const candidates = batches.filter(b=>b.started_at && batch.started_at &&
     Date.parse(b.started_at)>Date.parse(batch.started_at));
-  container.innerHTML = `<h3>失败分析与处理 ${linked?'· #'+e(linked):''}</h3>
+  container.innerHTML = `<h3>失败分析与处理 ${record?.issue_number?'· '+e(record.issue_number):''}</h3>
     ${record?`<p>最近更新 ${e(record.actor)} · ${e(formatTime(record.updated_at,true))}</p>`:''}
     <form class="triage-form">
-      <label>关联方式<select name="mode">${options(linked?
-        {edit:'编辑已有问题',link:'改关联到其他问题',create:'拆分为新问题'}:
-        {create:'新建问题',link:'关联已有问题'},linked?'edit':'create')}</select></label>
-      <fieldset data-triage-link hidden><label>查找已有问题<input name="q" maxlength="120" placeholder="输入问题编号或标题"></label>
-        <button type="button" class="button" data-triage-search>查找</button>
-        <label>选择问题<select name="target"><option value="">请选择</option></select></label></fieldset>
-      <fieldset data-triage-fields>
+      <fieldset>
         <label class="triage-wide">问题标题<input name="title" maxlength="220" placeholder="留空时使用用例标题" value="${e(record?.title)}"></label>
         <label>原因分类<select name="category">${options({'':'待分析',...CATEGORY},record?.category || '')}</select></label>
         <label>处理状态<select name="status">${options(STATUS,record?.status || 'PENDING')}</select></label>
         <label class="triage-wide">原因说明<textarea name="reason" rows="2" maxlength="2000">${e(record?.reason)}</textarea></label>
         <label class="triage-wide">处理结果<textarea name="resolution" rows="2" maxlength="2000">${e(record?.resolution)}</textarea></label>
-        <label class="triage-wide">证据、Issue、PR 或修复提交<input name="reference" maxlength="500" value="${e(record?.reference)}"></label>
+        <label class="triage-wide">关联问题单（选填）<input name="issue_number" maxlength="160" placeholder="例如 NEX-123 或 GitHub Issue 地址"
+          value="${e(record?.issue_number)}" ${record?.issue_number?'readonly':''}></label>
+        <label class="triage-wide">证据、PR 或修复提交<input name="reference" maxlength="500" value="${e(record?.reference)}"></label>
         ${caseId!=='@deployment'?`<label class="triage-wide">关联通过的复测批次<select name="retest_batch"><option value="">保留当前关联</option>
           ${candidates.map(b=>`<option value="${e(b.id)}">${e(formatTime(b.started_at,true))} · ${e(b.head?.slice(0,8)||b.id)}</option>`).join('')}</select></label>`:''}
         ${verification?`<div class="triage-wide"><button type="button" class="text-link" data-triage-retest>查看已关联的复测 · ${e(verification.case_id)}</button>
           <label class="triage-check"><input type="checkbox" name="clear_verification">移除复测关联</label></div>`:''}
       </fieldset>
+      ${record?`<details class="triage-history"><summary>更多操作</summary>
+        <div class="triage-actions">
+          <button type="button" class="button" data-triage-action="change-number">改关联</button>
+          <button type="button" class="button" data-triage-action="split">拆分为独立记录</button>
+          <button type="button" class="text-link" data-triage-action="save" hidden>取消此操作</button>
+        </div>
+        <p data-triage-action-hint hidden></p>
+      </details>`:''}
       <div class="triage-actions"><button class="button primary" type="submit">保存分析</button>
         <button type="button" class="button" data-triage-token>编辑身份</button>
         <span role="status" data-triage-message></span></div>
@@ -72,7 +77,7 @@ export function showEditor(container, {batch, caseId, record, batches, onSave, o
         <button type="button" class="text-link" data-triage-logout>清除令牌</button>
       </section>
     </form>
-    ${record?`<details class="triage-history"><summary>修改历史</summary><div></div></details>`:''}`;
+    ${record?`<details class="triage-history" data-triage-history><summary>修改历史</summary><div></div></details>`:''}`;
   const form = container.querySelector('form');
   const message = text => {form.querySelector('[data-triage-message]').textContent=text;};
   const identity = form.querySelector('.triage-identity');
@@ -100,22 +105,22 @@ export function showEditor(container, {batch, caseId, record, batches, onSave, o
       message('编辑身份：'+result.name);
     } catch (error) {message(error.message);}
   };
-  const mode = () => form.elements.mode.value;
-  form.elements.mode.onchange = () => {
-    const linking = mode()==='link';
-    form.querySelector('[data-triage-link]').hidden=!linking;
-    form.querySelector('[data-triage-fields]').hidden=linking;
-    if (linking) search();
-  };
-  async function search() {
-    try {
-      const {issues} = await api('issues',{q:form.elements.q.value.trim()});
-      form.elements.target.innerHTML='<option value="">请选择</option>'+issues.filter(i=>i.id!==linked)
-        .map(i=>`<option value="${i.id}">#${i.id} · ${e(i.title)} · ${e(CATEGORY[i.category]||STATUS.PENDING)}</option>`).join('');
-    } catch (error) {message(error.message);}
+  const submit = form.querySelector('[type=submit]');
+  const number = form.elements.issue_number;
+  for (const button of form.querySelectorAll('[data-triage-action]')) {
+    button.onclick = () => {
+      action = button.dataset.triageAction;
+      number.value = action==='split'?'':record.issue_number||'';
+      number.readOnly = action==='split' || (action==='save' && Boolean(record.issue_number));
+      const hint = form.querySelector('[data-triage-action-hint]');
+      hint.hidden = action==='save';
+      hint.textContent = action==='split'?'保存后仅将当前用例拆出，问题单编号清空。':'填写新编号后保存，仅改关联当前用例。';
+      form.querySelector('[data-triage-action=save]').hidden = action==='save';
+      submit.textContent = {save:'保存分析','change-number':'保存新关联',split:'确认拆分'}[action];
+      message('');
+      if (action==='change-number') {number.focus();number.select();}
+    };
   }
-  form.querySelector('[data-triage-search]').onclick = search;
-  form.elements.q.onkeydown = event => {if(event.key==='Enter'){event.preventDefault();search();}};
   const retestLink=form.querySelector('[data-triage-retest]');
   if (retestLink) retestLink.onclick=()=>openRecord(verification.batch,verification.case_id);
   form.onsubmit = async event => {
@@ -123,32 +128,28 @@ export function showEditor(container, {batch, caseId, record, batches, onSave, o
     if (!secure()) return;
     const token = sessionStorage.getItem(tokenKey);
     if (!token) {identity.hidden=false;message('先验证个人编辑令牌，再保存');return;}
-    if (mode()==='link'&&!form.elements.target.value) {message('请选择已有问题');return;}
+    if (action==='change-number'&&!number.value.trim()) {message('请填写新的问题单编号');number.focus();return;}
     const data = Object.fromEntries(new FormData(form));
-    delete data.q;
     delete data.token;
-    delete data.target;
-    delete data.mode;
-    Object.assign(data,{batch:batch.id,case_id:caseId,issue_id:mode()==='link'?Number(form.elements.target.value):mode()==='edit'?linked:null,
+    Object.assign(data,{batch:batch.id,case_id:caseId,action,issue_id:linked||null,
       occurrence_version:record?.occurrence_version||0,issue_version:record?.version||0,
       clear_verification:Boolean(form.elements.clear_verification?.checked)});
-    const button=form.querySelector('[type=submit]');
-    button.disabled=true;
+    submit.disabled=true;
     try {
       const saved=await api('save',{}, {method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':token},body:JSON.stringify(data)});
       onSave(saved);
     } catch (error) {
       if (error.status===401){sessionStorage.removeItem(tokenKey);identity.hidden=false;}
       message(error.message);
-    } finally {button.disabled=false;}
+    } finally {submit.disabled=false;}
   };
-  const history=container.querySelector('.triage-history');
+  const history=container.querySelector('[data-triage-history]');
   if (history) history.ontoggle=async () => {
     if (!history.open) return;
     try {
       const result=await api('history',{batch:batch.id,case:caseId});
       history.querySelector('div').innerHTML=result.history.map(row=>
-        `<p>${e(formatTime(row.at,true))} · ${e(row.actor)} · ${e({CREATE:'新建',UPDATE:'更新',LINK:'关联'}[row.action])} #${e(row.issue_id)}
+        `<p>${e(formatTime(row.at,true))} · ${e(row.actor)} · ${e({CREATE:'新建',UPDATE:'更新',LINK:'关联',CHANGE_NUMBER:'改关联',SPLIT:'拆分'}[row.action])} ${e(row.snapshot.issue_number||'#'+row.issue_id)}
         · ${e(CATEGORY[row.snapshot.category]||STATUS.PENDING)} · ${e(STATUS[row.snapshot.status])}<br>
         ${e(row.snapshot.reason)} ${e(row.snapshot.resolution)}</p>`).join('');
     } catch (error) {history.querySelector('div').textContent=error.message;}

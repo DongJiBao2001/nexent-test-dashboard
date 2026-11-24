@@ -100,11 +100,32 @@ def field(data, key, limit):
     return value.strip()
 
 
+def normalized_issue_number(value):
+    """Keep issue numbers in distinct namespaces and compare them case-insensitively."""
+    if not value:
+        return ''
+    github = re.fullmatch(r'https?://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+)/?', value, re.I | re.ASCII)
+    if github:
+        value = '#'.join(github.groups())
+    number = re.fullmatch(r'(?:(?P<repo>[\w.-]+/[\w.-]+)#|#)?(?P<id>[0-9]+)', value, re.ASCII)
+    if number and int(number['id']) > 0:
+        prefix = number['repo'].upper() + '#' if number['repo'] else ''
+        return prefix + str(int(number['id']))
+    if re.fullmatch(r'[A-Z0-9]+(?:[-_.][A-Z0-9]+)*', value.upper(), re.ASCII) and not number:
+        return value.upper()
+    fail(400, '请输入问题单编号，如 NEX-123、#123 或 GitHub Issue 地址')
+
+
 class Triage:
     def __init__(self, path):
         self.path = Path(path)
         with self.connect() as db:
             db.executescript(SCHEMA)
+            db.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(issues)')}
+            if 'issue_number' not in columns:
+                db.execute("ALTER TABLE issues ADD COLUMN issue_number TEXT NOT NULL DEFAULT ''")
+            db.execute("CREATE INDEX IF NOT EXISTS issues_by_number ON issues(issue_number) WHERE issue_number <> ''")
 
     @contextmanager
     def connect(self):
@@ -168,8 +189,12 @@ class Triage:
         batch = snapshots(batch_id)
         original_title = title_for(batch, case_id)
         issue_id = data.get('issue_id')
+        action = data.get('action', 'save')
         version = data.get('occurrence_version', 0)
         issue_version = data.get('issue_version', 0)
+        if action not in ('save', 'change-number', 'split'):
+            fail(400, '操作无效')
+        number = normalized_issue_number(field(data, 'issue_number', 160)) if 'issue_number' in data else None
         if (type(version) is not int or type(issue_version) is not int or
                 (issue_id is not None and (type(issue_id) is not int or not 0 < issue_id <= 2**53 - 1))):
             fail(400, '记录版本或问题编号无效')
@@ -184,24 +209,38 @@ class Triage:
             existing = db.execute('SELECT * FROM issues WHERE id=?', (existing_id,)).fetchone()
             if issue_version != (existing['version'] if existing else 0):
                 fail(409, '关联问题已被更新，请刷新后重新填写')
+            if action != 'save':
+                if not existing or issue_id != existing_id:
+                    fail(400, '请先保存分析，再修改问题单关联')
+                if action == 'change-number' and (not number or number == existing['issue_number']):
+                    fail(400, '请填写一个不同的问题单编号')
+                if action == 'split':
+                    number = ''
+                issue_id = None
             if issue_id is not None and issue_id != existing_id:
                 issue = db.execute('SELECT * FROM issues WHERE id=?', (issue_id,)).fetchone()
                 if not issue:
                     fail(404, '关联的问题不存在')
                 action = 'LINK'
             else:
-                verification = existing['verification'] if existing and issue_id == existing_id else ''
+                if number is None:
+                    number = existing['issue_number'] if existing and issue_id == existing_id else ''
+                if (action == 'save' and existing and issue_id == existing_id and existing['issue_number']
+                        and number != existing['issue_number']):
+                    fail(400, '请从「更多操作」修改问题单或拆分记录')
+                verification = existing['verification'] if existing and (issue_id == existing_id or action != 'save') else ''
                 fields = self.issue_fields(data, original_title, batch, case_id, snapshots, verification)
                 if issue_id is None:
                     cur = db.execute(
                         'INSERT INTO issues (title, category, status, reason, resolution, reference, verification, '
-                        'created_at, updated_at, actor, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)',
-                        (*fields, now, now, actor))
-                    issue_id, action = cur.lastrowid, 'CREATE'
+                        'created_at, updated_at, actor, version, issue_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+                        (*fields, now, now, actor, number))
+                    issue_id = cur.lastrowid
+                    action = {'change-number': 'CHANGE_NUMBER', 'split': 'SPLIT'}.get(action, 'CREATE')
                 else:
                     db.execute('UPDATE issues SET title=?, category=?, status=?, reason=?, resolution=?, reference=?, '
-                               'verification=?, updated_at=?, actor=?, version=version+1 WHERE id=?',
-                               (*fields, now, actor, issue_id))
+                               'verification=?, updated_at=?, actor=?, issue_number=?, version=version+1 WHERE id=?',
+                               (*fields, now, actor, number, issue_id))
                     action = 'UPDATE'
                 issue = db.execute('SELECT * FROM issues WHERE id=?', (issue_id,)).fetchone()
             db.execute(
@@ -256,28 +295,40 @@ class Triage:
                 raise ValueError()
         except ValueError:
             fail(400, '请选择有效的统计日期范围')
-        if category and category not in CATEGORIES:
+        if category and category not in CATEGORIES | {'CONFLICT'}:
             fail(400, '原因分类无效')
-        clause = "o.batch_day >= ? AND o.batch_day <= ? AND i.status <> 'PENDING'"
         bounds = (from_day or '', to_day or '9999-12-31')
+        groups = """
+            WITH grouped AS (
+                SELECT MIN(i.id) AS id, MIN(i.title) AS title, i.issue_number AS issue_number,
+                    CASE WHEN MIN(i.category)=MAX(i.category) THEN MIN(i.category) ELSE 'CONFLICT' END AS category,
+                    CASE WHEN MIN(i.status)=MAX(i.status) THEN MIN(i.status) ELSE 'MIXED' END AS status,
+                    COUNT(*) AS records
+                FROM occurrences o JOIN issues i ON i.id=o.issue_id
+                WHERE o.batch_day >= ? AND o.batch_day <= ? AND i.status <> 'PENDING'
+                GROUP BY i.issue_number, CASE WHEN i.issue_number='' THEN i.id END
+            )
+        """
         with self.connect() as db:
             totals = db.execute(
-                f'SELECT i.category, COUNT(*) AS records, COUNT(DISTINCT i.id) AS issues '
-                f'FROM occurrences o JOIN issues i ON i.id=o.issue_id WHERE {clause} GROUP BY i.category', bounds)
-            counts = {r['category']: {'records': r['records'], 'issues': r['issues']} for r in totals}
+                groups + """SELECT category, SUM(records) AS records, SUM(issue_number<>'') AS issues,
+                            SUM(CASE WHEN issue_number='' THEN records ELSE 0 END) AS unlinked
+                            FROM grouped GROUP BY category""", bounds)
+            counts = {r['category']: {key: r[key] for key in ('records', 'issues', 'unlinked')} for r in totals}
             rows = list(db.execute(
-                f'SELECT i.id, i.title, i.category, i.status, COUNT(*) AS records '
-                f'FROM occurrences o JOIN issues i ON i.id=o.issue_id WHERE {clause} '
-                'AND (? = \'\' OR i.category=?) GROUP BY i.id ORDER BY i.id DESC LIMIT 51 OFFSET ?',
-                (*bounds, category, category, offset)))
+                groups + """SELECT * FROM grouped WHERE (?='' OR category=?)
+                            ORDER BY id DESC LIMIT 51 OFFSET ?""", (*bounds, category, category, offset)))
         return {'counts': counts, 'issues': [dict(r) for r in rows[:50]], 'more': len(rows) > 50}
 
     def occurrences(self, issue, from_day='', to_day=''):
         with self.connect() as db:
-            rows = list(db.execute('SELECT batch, case_id, batch_day FROM occurrences WHERE issue_id=? '
-                                   'AND batch_day>=? AND batch_day<=? '
-                                   'ORDER BY batch_day DESC, batch, case_id LIMIT 201',
-                                   (issue, from_day, to_day or '9999-12-31')))
+            rows = list(db.execute(
+                """SELECT o.batch, o.case_id, o.batch_day FROM occurrences o
+                   JOIN issues i ON i.id=o.issue_id JOIN issues selected ON selected.id=?
+                   WHERE (i.id=selected.id OR (selected.issue_number<>'' AND i.issue_number=selected.issue_number))
+                     AND i.status<>'PENDING' AND o.batch_day>=? AND o.batch_day<=?
+                   ORDER BY o.batch_day DESC, o.batch, o.case_id LIMIT 201""",
+                (issue, from_day, to_day or '9999-12-31')))
             return {'rows': [dict(r) for r in rows[:200]], 'more': len(rows) > 200}
 
 

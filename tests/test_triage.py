@@ -1,10 +1,12 @@
 # Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 
+from contextlib import closing
 from functools import partial
 import hashlib
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -12,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from dashboard.server import Handler
-from dashboard.triage import Triage
+from dashboard.triage import SCHEMA, Triage
 
 
 class TriageTests(unittest.TestCase):
@@ -63,19 +65,67 @@ class TriageTests(unittest.TestCase):
         return self.request('save', values, self.token)
 
     def test_cross_batch_deduplication_and_beijing_date_boundary(self):
-        issue = self.save()
-        self.save(case='B', issue_id=issue['id'])
-        self.save(1, issue_id=issue['id'])
-        self.save(0, case='B', category='SCRIPT', occurrence_version=1, issue_version=1)
+        issue = self.save(issue_number=' nex-123 ')
+        self.save(case='B', category='SCRIPT')
+        second = self.save(1, issue_number='NEX-123', reason='A different failure symptom')
         result = self.request('stats')
-        self.assertEqual(result['counts'], {'PRODUCT': {'issues': 1, 'records': 2},
-                                            'SCRIPT': {'issues': 1, 'records': 1}})
+        self.assertEqual(result['counts'], {'PRODUCT': {'issues': 1, 'records': 2, 'unlinked': 0},
+                                            'SCRIPT': {'issues': 0, 'records': 1, 'unlinked': 1}})
         result = self.request('stats?from=2026-11-22&to=2026-11-22')
-        self.assertEqual(result['counts'], {'PRODUCT': {'issues': 1, 'records': 1}})
+        self.assertEqual(result['counts'], {'PRODUCT': {'issues': 1, 'records': 1, 'unlinked': 0}})
         rows = self.request(f"occurrences?issue={issue['id']}")['rows']
         self.assertEqual({r['batch'] for r in rows}, set(self.ids[:2]))
+        self.assertNotEqual(issue['id'], second['id'])
+        self.assertEqual(self.request(f'batch?batch={self.ids[0]}')['records']['A']['reason'], 'Expected contract failed')
+        self.assertEqual(second['reason'], 'A different failure symptom')
         persisted = Triage(self.db).batch({'id': self.ids[0], 'cases': []})['records']
         self.assertEqual(persisted['B']['category'], 'SCRIPT')
+
+    def test_issue_url_and_repository_number_deduplicate_without_crossing_namespaces(self):
+        first = self.save(issue_number='https://github.com/team/project/issues/42')
+        second = self.save(1, issue_number='TEAM/PROJECT#042', category='SCRIPT')
+        self.save(case='B', issue_number='#42', category='SCRIPT')
+        self.assertEqual(first['issue_number'], 'TEAM/PROJECT#42')
+        self.assertEqual(second['issue_number'], first['issue_number'])
+        self.assertEqual(self.request('stats')['counts'], {
+            'CONFLICT': {'issues': 1, 'records': 2, 'unlinked': 0},
+            'SCRIPT': {'issues': 1, 'records': 1, 'unlinked': 0},
+        })
+        self.assertEqual(self.request('stats?category=CONFLICT')['issues'][0]['records'], 2)
+        with self.assertRaises(HTTPError) as bad:
+            self.save(3, '@deployment', issue_number='https://github.com/team/project/pull/42')
+        self.assertEqual(bad.exception.code, 400)
+
+    def test_change_number_and_split_only_move_the_current_occurrence(self):
+        first = self.save(issue_number='NEX-1')
+        second = self.save(1, issue_number='NEX-1')
+        with self.assertRaises(HTTPError) as unsafe:
+            self.save(1, issue_id=second['id'], occurrence_version=1, issue_version=1, issue_number='NEX-2')
+        self.assertEqual(unsafe.exception.code, 400)
+        changed = self.save(1, issue_id=second['id'], occurrence_version=1, issue_version=1,
+                            action='change-number', issue_number='NEX-2')
+        self.assertEqual(self.request('stats')['counts']['PRODUCT'], {'issues': 2, 'records': 2, 'unlinked': 0})
+        self.assertEqual(self.request(f"occurrences?issue={first['id']}")['rows'][0]['batch'], self.ids[0])
+        split = self.save(1, issue_id=changed['id'], occurrence_version=2, issue_version=1,
+                          action='split', issue_number='NEX-2')
+        self.assertEqual(split['issue_number'], '')
+        self.assertEqual(self.request('stats')['counts']['PRODUCT'], {'issues': 1, 'records': 2, 'unlinked': 1})
+        history = self.request(f'history?batch={self.ids[1]}&case=A')['history']
+        self.assertEqual([event['action'] for event in history], ['SPLIT', 'CHANGE_NUMBER', 'CREATE'])
+
+    def test_migration_preserves_legacy_records_and_editor_token(self):
+        original = self.root / 'previous.sqlite3'
+        with closing(sqlite3.connect(original)) as db, db:
+            db.executescript(SCHEMA)
+            db.execute('ATTACH DATABASE ? AS current_db', (str(self.db),))
+            db.execute('INSERT INTO editors SELECT name, token_hash FROM current_db.editors')
+            db.execute("INSERT INTO issues VALUES (1, 'prior', 'PRODUCT', 'CONFIRMED', 'old reason', '', '', '', '', '', 'Alice', 3)")
+            db.execute("INSERT INTO occurrences VALUES (?, 'A', '2026-11-21', 1, 'Alice', '', 2)", (self.ids[0],))
+        migrated = Triage(original)
+        self.assertEqual(migrated.identity(self.token), 'Alice')
+        result = migrated.batch({'id': self.ids[0], 'cases': []})['records']['A']
+        self.assertEqual((result['reason'], result['occurrence_version'], result['issue_number']), ('old reason', 2, ''))
+        self.assertEqual(migrated.stats('', '')['counts']['PRODUCT'], {'issues': 0, 'records': 1, 'unlinked': 1})
 
     def test_stale_edits_and_personal_identity(self):
         issue = self.save()
@@ -107,4 +157,4 @@ class TriageTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as ineligible:
             self.save(3, 'B')
         self.assertEqual(ineligible.exception.code, 404)
-        self.assertEqual(self.request('stats')['counts']['ENVIRONMENT'], {'issues': 1, 'records': 1})
+        self.assertEqual(self.request('stats')['counts']['ENVIRONMENT'], {'issues': 0, 'records': 1, 'unlinked': 1})
