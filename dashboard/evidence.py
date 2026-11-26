@@ -1,6 +1,7 @@
 # Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 """Read-only, registered-case evidence access with descriptor-relative nofollow opens."""
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import tempfile
 import time
 import zipfile
 
@@ -20,6 +22,7 @@ MAX_BULK_FILES = 20000
 MAX_BULK_BYTES = 1024 * 1024 * 1024
 MAX_BULK_PARTS = 64
 PROFILES = {'local', 'aidp', 'modelengine', 'restore-local'}
+DIAGNOSTIC_PATH = 'diagnostics/block-diagnostic.txt'
 DENIED = re.compile(r'(?i)(?:secret|credential|password|token|cookie|storage.?state|auth|session|resolved.?assets|anchor.?assets|execution.?plan|config|input|\.env)')
 JSON_NAMES = {'receipt.json', 'status.json', 'acceptance-execution.json', 'assertions.json',
               'events.jsonl', 'results.jsonl', 'cleanup-results.jsonl'}
@@ -55,6 +58,41 @@ def allowed_file(path):
             or name in JSON_NAMES or name == 'trace.zip' or name.endswith('.trace.zip'))
 
 
+def block_diagnostic(batch, row):
+    """Render the same allowlisted snapshot fields for direct and ZIP downloads."""
+    diagnostic = row.get('block_diagnostics')
+    if (row.get('result') not in ('BLOCKED', 'BLOCKED_BY_DEPENDENCY') or not isinstance(diagnostic, dict)
+            or diagnostic.get('evidence_uncreated') is not True):
+        return None
+    plan = diagnostic.get('plan') or {}
+    labels = {'active': '启用', 'blocked': '阻断', 'manual': '手工', 'automated': '自动化'}
+    binding = plan.get('has_execution_binding')
+    stamp = '未记录'
+    try:
+        parsed = datetime.fromisoformat(row.get('executed_at'))
+        if parsed.tzinfo is not None:
+            stamp = parsed.astimezone(timezone(timedelta(hours=8))).strftime('%Y/%m/%d %H:%M:%S')
+    except (TypeError, ValueError):
+        pass
+    return ('\n'.join([
+        '用例阻断诊断摘要（由看板根据批次记录生成）',
+        f"批次：{batch['batch']} ({batch['id']})",
+        f"用例：{row['case_id']} · {row.get('title') or '未记录标题'}",
+        f"测试阶段 / 部署分组：{row.get('stage', '未记录')} / {row.get('profile', '未记录')}",
+        f'结果记录时间（北京时间）：{stamp}',
+        f"结果：{row['result']}",
+        f"阻断环节：{diagnostic['step']}",
+        f"用例进程：{diagnostic['worker']}",
+        f"用例状态：{labels.get(plan.get('status'), '未记录')}",
+        f"自动化类型：{labels.get(plan.get('automation'), '未记录')}",
+        '执行绑定：' + ('有' if binding is True else '无' if binding is False else '未记录'),
+        *(f'原因：{reason}' for reason in diagnostic['reasons']),
+        f"阻断依据：{diagnostic['source'] or '未记录'}",
+        f"结果台账：{diagnostic['result_source']}",
+        '该次用例没有启动，未生成用例级日志或附件。',
+    ]) + '\n').encode('utf-8')
+
+
 @contextmanager
 def open_at(root, relative, directory=False):
     # Fail closed on platforms without POSIX descriptor-relative nofollow support.
@@ -87,25 +125,29 @@ class EvidenceStore:
         self.data, self.source = Path(data), Path(source) if source else None
         self._snapshots = {}
 
-    def registered(self, batch_id, case_id):
-        if self.source is None:
-            raise EvidenceError(503, '尚未配置只读证据挂载')
+    def case_snapshot(self, batch_id, case_id):
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,150}', case_id):
             raise EvidenceError(404, '批次或用例无效')
         try:
             batch = self.snapshot(batch_id)
-            if batch.get('source_available') is False:
-                raise ValueError()
             row = next(r for r in batch['cases'] if r['case_id'] == case_id)
             name = batch['batch']
             if len(parts(name)) != 1:
                 raise ValueError()
-            roots = [f'cases/{case_id}']
-            if row.get('profile') in PROFILES:
-                roots.append(f"profiles/{row['profile']}/cases/{case_id}")
-            return name, roots
+            return batch, row
         except (ValueError, KeyError, StopIteration, TypeError):
             raise EvidenceError(404, '未找到可核验的批次与用例记录') from None
+
+    def registered(self, batch, row):
+        if self.source is None:
+            raise EvidenceError(503, '尚未配置只读证据挂载')
+        if batch.get('source_available') is False:
+            raise EvidenceError(404, '未找到可核验的批次与用例记录')
+        case_id = row['case_id']
+        roots = [f'cases/{case_id}']
+        if row.get('profile') in PROFILES:
+            roots.append(f"profiles/{row['profile']}/cases/{case_id}")
+        return batch['batch'], roots
 
     def snapshot(self, batch_id):
         if not isinstance(batch_id, str) or not re.fullmatch(r'b-[0-9a-f]{18}', batch_id):
@@ -145,7 +187,15 @@ class EvidenceStore:
             raise EvidenceError(404, '未找到可核验的批次与用例记录') from None
 
     def inventory(self, batch_id, case_id):
-        batch, roots = self.registered(batch_id, case_id)
+        snapshot, row = self.case_snapshot(batch_id, case_id)
+        diagnostic = block_diagnostic(snapshot, row)
+        if diagnostic is not None:
+            return {'files': [{'path': DIAGNOSTIC_PATH, 'size': len(diagnostic), 'downloadable': True,
+                               'kind': 'generated_diagnostic', 'sha256': hashlib.sha256(diagnostic).hexdigest()}],
+                    'warnings': [], 'total_size': len(diagnostic), 'excluded_counts': {}, 'locations': [],
+                    'bundle_available': len(diagnostic) <= MAX_BUNDLE, 'max_file': MAX_FILE, 'max_bundle': MAX_BUNDLE,
+                    'notice': '本用例未启动，诊断摘要由看板按已采集的批次记录生成。'}
+        batch, roots = self.registered(snapshot, row)
         files, warnings, scanned = [], [], [0]
         excluded = {'policy_entries': 0, 'non_regular': 0, 'unreadable': 0}
         locations = []
@@ -210,7 +260,17 @@ class EvidenceStore:
 
     @contextmanager
     def file(self, batch_id, case_id, path):
-        batch, roots = self.registered(batch_id, case_id)
+        snapshot, row = self.case_snapshot(batch_id, case_id)
+        if path == DIAGNOSTIC_PATH:
+            diagnostic = block_diagnostic(snapshot, row)
+            if diagnostic is None:
+                raise EvidenceError(404, '当前用例没有可下载的历史阻断摘要')
+            with tempfile.TemporaryFile() as stream:
+                stream.write(diagnostic)
+                stream.seek(0)
+                yield stream.fileno(), len(diagnostic)
+            return
+        batch, roots = self.registered(snapshot, row)
         parts(path)
         if not allowed_file(path) or not any(path.startswith(root + '/') for root in roots):
             raise EvidenceError(404, '文件不在当前用例证据白名单中')
@@ -261,6 +321,7 @@ class EvidenceStore:
                 continue
             cases.append({'case_id': cid, 'status': 'PARTIAL' if listing['warnings'] else 'LISTED' if listing['files'] else 'NO_ALLOWED_FILES',
                           'warnings': listing['warnings'], 'allowed_files': len(listing['files']),
+                          'generated_diagnostics': sum(f.get('kind') == 'generated_diagnostic' for f in listing['files']),
                           'excluded_counts': listing['excluded_counts'], 'locations': listing['locations']})
             for item in listing['files']:
                 file = dict(item, case_id=cid)
@@ -283,7 +344,7 @@ class EvidenceStore:
         plan = {'schema_version': 1, 'batch_id': batch_id, 'case_ids': ids, 'cases': cases,
                 'parts': packages, 'large_files': large, 'total_files': count, 'total_size': total,
                 'snapshot_sha256': sorted(key[1] for key in self._snapshots),
-                'notice': '仅包含白名单证据，不等于原目录备份。排除数为文件或目录项数量，不披露敏感文件名。目录不可读取可能是缺失、权限或安全拦截。清单是下载计划，不表示全部分包已下载。原始内容未脱敏，仅供内部排查。'}
+                'notice': 'ZIP 包含白名单证据及有记录可核验的历史阻断摘要。生成的摘要标记为 generated_diagnostic。排除数不披露敏感文件名。原始内容未脱敏，仅供内部排查。'}
         plan['plan_id'] = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
         return plan
 
@@ -298,13 +359,15 @@ class EvidenceStore:
         if part_number > len(plan['parts']):
             raise EvidenceError(404, '分包不存在')
         selected = plan['parts'][part_number - 1]
-        batch, _ = self.registered(batch_id, selected['files'][0]['case_id'])
+        snapshot, _ = self.case_snapshot(batch_id, selected['files'][0]['case_id'])
+        batch = snapshot['batch']
         output, copied = io.BytesIO(), []
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_STORED) as archive:
             for item in selected['files']:
                 with self.file(batch_id, item['case_id'], item['path']) as (fd, size):
                     before = os.fstat(fd)
-                    if size != item['size'] or before.st_mtime_ns != item['mtime_ns']:
+                    generated = item.get('kind') == 'generated_diagnostic'
+                    if size != item['size'] or (not generated and before.st_mtime_ns != item['mtime_ns']):
                         raise EvidenceError(409, '证据正在变化，请重新生成计划')
                     digest = hashlib.sha256()
                     member = batch + '/' + item['case_id'] + '/' + item['path']
@@ -320,8 +383,15 @@ class EvidenceStore:
                     after = os.fstat(fd)
                     if after.st_size != size or after.st_mtime_ns != before.st_mtime_ns:
                         raise EvidenceError(409, '证据正在变化，请重新生成计划')
-                    copied.append({'case_id': item['case_id'], 'source_relative': item['path'],
-                                   'archive_path': member, 'size': size, 'sha256': digest.hexdigest()})
+                    checksum = digest.hexdigest()
+                    record = {'case_id': item['case_id'], 'archive_path': member, 'size': size, 'sha256': checksum}
+                    if generated:
+                        if checksum != item['sha256']:
+                            raise EvidenceError(409, '阻断诊断摘要已变化，请重新生成计划')
+                        record.update(kind='generated_diagnostic', basis='batch_snapshot')
+                    else:
+                        record['source_relative'] = item['path']
+                    copied.append(record)
             manifest = {'plan_id': plan_id, 'batch': batch, 'batch_id': batch_id, 'part': part_number,
                         'part_count': len(plan['parts']), 'requested_cases': plan['case_ids'],
                         'case_inventory': plan['cases'], 'large_files_not_in_zip': plan['large_files'],

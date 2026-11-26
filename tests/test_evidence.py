@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import zipfile
 
-from dashboard.evidence import EvidenceError, EvidenceStore, allowed_file
+from dashboard.evidence import DIAGNOSTIC_PATH, EvidenceError, EvidenceStore, allowed_file
 from dashboard.server import Handler
 
 
@@ -158,6 +158,41 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(plan['cases'][0]['status'], 'PARTIAL')
         self.assertTrue(plan['cases'][0]['warnings'])
         self.assertEqual(plan['parts'], [])
+
+    def test_historical_diagnostic_in_text_single_and_bulk_zip(self):
+        cid = 'MANUAL-BLOCKED'
+        self.snapshot['cases'].append({'case_id': cid, 'result': 'BLOCKED', 'profile': 'local',
+            'executed_at': '2026-11-23T11:26:24Z', 'block_diagnostics': {
+                'evidence_uncreated': True, 'source': 'plan.json', 'result_source': 'checkpoints/results.jsonl',
+                'step': '用例计划', 'worker': '未启动', 'reasons': ['手工用例，本批未自动执行'],
+                'plan': {'status': 'manual', 'automation': 'manual', 'has_execution_binding': False}}})
+        self.publish()
+        archive_path = f'{self.batch}/{cid}/{DIAGNOSTIC_PATH}'
+        with self.store.file(self.bid, cid, DIAGNOSTIC_PATH) as (fd, size):
+            text = os.read(fd, size)
+        self.assertIn('北京时间）：2026/11/23 19:26:24', text.decode())
+        self.assertIn('执行绑定：无', text.decode())
+        with zipfile.ZipFile(io.BytesIO(self.store.bundle(self.bid, cid))) as archive:
+            self.assertEqual(archive.namelist(), [DIAGNOSTIC_PATH])
+            self.assertEqual(archive.read(DIAGNOSTIC_PATH), text)
+        for ids in ([cid], [cid, self.cid]):
+            plan = self.store.bulk_plan(self.bid, ids)
+            blocked = next(case for case in plan['cases'] if case['case_id'] == cid)
+            self.assertEqual(blocked['status'], 'LISTED')
+            self.assertEqual(blocked['generated_diagnostics'], 1)
+            with zipfile.ZipFile(io.BytesIO(self.store.bulk_bundle(self.bid, ids, plan['plan_id'], 1))) as archive:
+                self.assertEqual(archive.read(archive_path), text)
+                manifest = json.loads(archive.read('_download-manifest.json'))
+                record = next(item for item in manifest['included_files'] if item['case_id'] == cid)
+                self.assertEqual(record['kind'], 'generated_diagnostic')
+                self.assertEqual(record['sha256'], hashlib.sha256(text).hexdigest())
+                self.assertNotIn('source_relative', record)
+                if len(ids) == 2:
+                    self.assertIn(b'original log', archive.read(f'{self.batch}/{self.cid}/cases/{self.cid}/step-1.log'))
+        self.assertFalse((self.source / self.batch / 'cases' / cid).exists())
+        with self.assertRaises(EvidenceError):
+            with self.store.file(self.bid, self.cid, DIAGNOSTIC_PATH):
+                self.fail('A non-blocked case must not provide a generated summary')
 
     def test_bulk_splits_and_adds_original_hash_manifest(self):
         with patch('dashboard.evidence.MAX_BUNDLE', 20):

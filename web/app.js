@@ -498,7 +498,7 @@ async function updateCompare() {
     $('#compare-results').innerHTML=`<div class="compare-counts">${Object.entries(types).map(([type,count])=>`<button class="button compare-chip" data-compare-type="${e(type)}"><strong>${count}</strong>${e(type)}</button>`).join('')}<button class="button" data-compare-type="">重置筛选</button></div><div class="table-wrap">${shown.length?`<table><thead><tr><th>Case-ID</th><th>对比分类</th><th>基准结果</th><th>当前结果</th><th>负责人</th></tr></thead><tbody>${shown.slice(state.comparePage*size,(state.comparePage+1)*size).map(r=>`<tr><td class="mono">${e(r.id)}</td><td>${e(r.type)}</td><td>${r.before?pill(r.before.result):'—'}</td><td>${r.after?pill(r.after.result):'—'}</td><td>${e(responsibilityFor(r.after||r.before).owner)}</td></tr>`).join('')}</tbody></table>`:empty('没有匹配的变化')}</div><div class="pagination"><span>共 ${shown.length} 条 · 每页 ${size} 条</span><div><button class="button" data-compare-page="-1" ${state.comparePage===0?'disabled':''}>上一页</button><span>${shown.length?state.comparePage+1:0} / ${Math.ceil(shown.length/size)}</span><button class="button" data-compare-page="1" ${(state.comparePage+1)*size>=shown.length?'disabled':''}>下一页</button></div></div>`;
   }catch(error){$('#compare-results').innerHTML=empty('无法完成对比',error.message);}
 }
-export function executionDiagnosticsHTML(row) {
+export function executionDiagnosticsHTML(row,batch) {
   const diagnosis=row.block_diagnostics;
   if(!diagnosis)return `<div class="detail-section"><h3>执行诊断摘要</h3><p>${e(row.execution_note||row.reason)}</p></div>`;
   return `<div class="detail-section"><h3>阻断原因与执行记录</h3>
@@ -506,30 +506,9 @@ export function executionDiagnosticsHTML(row) {
     <ul>${diagnosis.reasons.map(reason=>`<li>${e(reason)}</li>`).join('')}</ul>
     ${diagnosis.source?`<p>阻断依据 <code>${e(diagnosis.source)}</code></p>`:''}
     <p>结果记录 <code>${e(diagnosis.result_source)}</code> · ${e(LABELS[row.result]||row.result)}</p>
-    ${diagnosis.evidence_uncreated?`<p class="data-note">该次用例未启动，没有生成用例级日志或附件。</p><button type="button" class="button" data-action="download-diagnostic" data-id="${e(row.case_id)}">下载诊断摘要</button>`:''}</div>`;
-}
-export function blockDiagnosticText(batch,row) {
-  const diagnosis=row.block_diagnostics;
-  const plan=diagnosis.plan||{};
-  const label={active:'启用',blocked:'阻断',manual:'手工',automated:'自动化'};
-  const lines=[
-    '用例阻断诊断摘要（由看板根据批次记录生成）',
-    `批次：${batch.batch} (${batch.id})`,
-    `用例：${row.case_id} · ${row.title||'未记录标题'}`,
-    `测试阶段 / 部署分组：${row.stage} / ${row.profile}`,
-    `结果记录时间（北京时间）：${formatDate(row.executed_at,true)}`,
-    `结果：${LABELS[row.result]||row.result} (${row.result})`,
-    `阻断环节：${diagnosis.step}`,
-    `用例进程：${diagnosis.worker}`,
-    `用例状态：${label[plan.status]||'未记录'}`,
-    `自动化类型：${label[plan.automation]||'未记录'}`,
-    `执行绑定：${plan.has_execution_binding===true?'有':plan.has_execution_binding===false?'无':'未记录'}`,
-    ...diagnosis.reasons.map(reason=>`原因：${reason}`),
-    `阻断依据：${diagnosis.source||'未记录'}`,
-    `结果台账：${diagnosis.result_source}`,
-    '该次用例没有启动，未生成用例级日志或附件。',
-  ];
-  return lines.join('\n')+'\n';
+    ${diagnosis.evidence_uncreated?`<p class="data-note">该次用例未启动，没有生成用例级日志或附件。</p>
+    <div class="evidence-actions">${evidenceDownloadLink('下载诊断摘要','file',batch,row.case_id,'diagnostics/block-diagnostic.txt')}
+    ${evidenceDownloadLink('下载 ZIP','zip',batch,row.case_id)}</div>`:''}</div>`;
 }
 function detail(id) {
   if (id==='@deployment' && state.triage?.deployment_review) {
@@ -541,7 +520,7 @@ function detail(id) {
   const r=state.batch.cases.find(c=>c.case_id===id);if(!r)return;
   const field=(name,value)=>`<div><dt>${name}</dt><dd>${e(value)}</dd></div>`;
   const paths=r.evidence.length?`<div class="detail-section"><h3>Local evidence</h3>${r.evidence.map(p=>`<div class="evidence-path">${e(p)}</div>`).join('')}<button class="button" data-action="copy-evidence" data-id="${e(r.case_id)}">复制证据路径</button><p>路径在 Ubuntu 上。下方可下载允许类型的证据；配置、密钥和原始输入不提供下载，也不声称已同步。</p></div>`:'';
-  $('#detail-body').innerHTML=`<div class="dialog-head"><div><h2 class="mono">${e(r.case_id)}</h2><p>${e(r.title)}</p></div><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"><dl class="detail-grid">${field('阶段 / 部署分组',r.stage+' / '+r.profile)}${field('执行结果',LABELS[r.result]||r.result)}${field('负责人',responsibilityFor(r).owner)}${field('责任模块',domain(responsibilityFor(r).domain))}${field('Git 最后修改者（不是缺陷归因）',r.author)}${field('相关提交',r.commit || '未记录')}${field('用例耗时',elapsed(r.duration))}${field(r.block_diagnostics?'结果记录时间':'执行时间',formatDate(r.executed_at,true))}${field('验收映射',LABELS[r.acceptance]||r.acceptance)}${field('语义审查',LABELS[r.semantic_review]||r.semantic_review)}</dl>${executionDiagnosticsHTML(r)}<div class="detail-section"><h3>责任田依据</h3><p>${e(responsibilityFor(r).basis)}</p></div>${paths}</div>`;
+  $('#detail-body').innerHTML=`<div class="dialog-head"><div><h2 class="mono">${e(r.case_id)}</h2><p>${e(r.title)}</p></div><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"><dl class="detail-grid">${field('阶段 / 部署分组',r.stage+' / '+r.profile)}${field('执行结果',LABELS[r.result]||r.result)}${field('负责人',responsibilityFor(r).owner)}${field('责任模块',domain(responsibilityFor(r).domain))}${field('Git 最后修改者（不是缺陷归因）',r.author)}${field('相关提交',r.commit || '未记录')}${field('用例耗时',elapsed(r.duration))}${field(r.block_diagnostics?'结果记录时间':'执行时间',formatDate(r.executed_at,true))}${field('验收映射',LABELS[r.acceptance]||r.acceptance)}${field('语义审查',LABELS[r.semantic_review]||r.semantic_review)}</dl>${executionDiagnosticsHTML(r,state.batch.id)}<div class="detail-section"><h3>责任田依据</h3><p>${e(responsibilityFor(r).basis)}</p></div>${paths}</div>`;
   if (!r.block_diagnostics?.evidence_uncreated && !r.execution_note) {
     const section=document.createElement('section');
     section.className='detail-section';
@@ -598,11 +577,12 @@ export function bulkDialogHTML(job) {
   const issues=plan.cases.filter(c=>c.status!=='LISTED'||c.warnings?.length||c.locations?.some(l=>l.status!=='READABLE'));
   const excluded=plan.cases.reduce((sum,c)=>sum+Object.values(c.excluded_counts||{}).reduce((a,b)=>a+b,0),0);
   const count=plan.parts.length;
+  const diagnostics=plan.cases.reduce((sum,c)=>sum+(c.generated_diagnostics||0),0);
   const warning=[issues.length?`${issues.length} 条用例证据缺失或不完整`:'',plan.large_files.length?`${plan.large_files.length} 个大文件需单独处理`:''].filter(Boolean).join('；');
   const packages=count>1?`<h3>分包下载</h3><div class="table-wrap"><table><thead><tr><th>分包 / 大小</th><th>下载</th><th>状态</th></tr></thead><tbody>${plan.parts.map(p=>`<tr><td>第 ${e(p.number)} 包 · ${e(fileSize(p.size))}</td><td><button class="button" data-bulk-part="${e(p.number)}">下载第 ${e(p.number)} 包</button></td><td id="bulk-part-status-${e(p.number)}">待下载</td></tr>`).join('')}</tbody></table></div>`:'';
   const large=plan.large_files.length?`<h3>未打包的大文件</h3><div class="table-wrap"><table><thead><tr><th>文件</th><th>大小</th><th>下载</th></tr></thead><tbody>${plan.large_files.map(f=>`<tr><td class="evidence-name">${e(f.case_id)}<br>${e(f.path)}<small>${e(f.reason)}</small></td><td>${e(fileSize(f.size))}</td><td>${f.downloadable?`${evidenceDownloadLink('单独下载','file',job.batch,f.case_id,f.path)}`:'不提供下载'}</td></tr>`).join('')}</tbody></table></div>`:'';
   const missing=issues.length?`<h3>缺失与不完整记录</h3><div class="bulk-issues">${issues.slice(0,100).map(c=>`<div><strong>${e(c.case_id)}</strong>${c.reason?' · '+e(c.reason):''}${(c.warnings||[]).map(w=>`<p>${e(w)}</p>`).join('')}${(c.locations||[]).filter(l=>l.status!=='READABLE').map(l=>`<p class="evidence-name">${e(l.path)}：${e(l.reason)}</p>`).join('')}</div>`).join('')}</div>${issues.length>100?'<p>其余记录见完整清单。</p>':''}`:'';
-  return `<div class="bulk-key-info"><strong>${plan.total_files} 个文件</strong><span>${e(fileSize(plan.total_size))}</span><span>${count} 个 ZIP${count>1?' · 自动分包':''}</span></div>${warning?`<p class="bulk-warning">${e(warning)}，详见下方详情。</p>`:''}
+  return `<div class="bulk-key-info"><strong>${plan.total_files} 个文件</strong><span>${e(fileSize(plan.total_size))}</span><span>${count} 个 ZIP${count>1?' · 自动分包':''}</span>${diagnostics?`<span>含 ${diagnostics} 份阻断诊断摘要</span>`:''}</div>${warning?`<p class="bulk-warning">${e(warning)}，详见下方详情。</p>`:''}
     <div class="evidence-actions bulk-primary-actions"><button class="button primary" data-action="bulk-all" ${count?'':'hidden'}>${count>1?'下载全部 '+count+' 个 ZIP':'下载 ZIP'}</button><button class="button" data-action="bulk-stop" disabled hidden>停止下载</button></div>
     ${count?'':'<p class="data-note">暂无可打包证据，请查看详情。</p>'}
     <div id="bulk-progress" role="status" aria-live="polite"></div>
@@ -712,13 +692,6 @@ function bind() {
     if(target.dataset.action==='bulk-stop')stopBulk();
     if(target.dataset.action==='bulk-manifest'&&state.bulk?.plan)saveDownload(new Blob([JSON.stringify(state.bulk.plan,null,2)],{type:'application/json'}),`${state.bulk.batch}-evidence-plan.json`);
     if(target.dataset.action==='load-evidence')loadEvidence();
-    if(target.dataset.action==='download-diagnostic'){
-      const row=state.batch?.cases.find(item=>item.case_id===target.dataset.id);
-      if(row?.block_diagnostics?.evidence_uncreated){
-        const body=blockDiagnosticText(state.batch,row);
-        saveDownload(new Blob([body],{type:'text/plain;charset=utf-8'}),`${state.batch.id}-${row.case_id}-block-diagnostic.txt`);
-      }
-    }
     if(target.dataset.action==='data-errors'){
       $('#detail-body').innerHTML=`<div class="dialog-head"><h2>数据源可读性提示</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body">${state.index.errors.map(r=>`<div class="detail-section"><h3>${e(r.error)}</h3><div class="evidence-path">${e(r.batch)}</div></div>`).join('')}<p class="data-note">看板不会为了读取历史报告而修改原始目录权限。已采集的有效快照会继续保留。</p></div>`;
       $('#detail-dialog').showModal();

@@ -13,7 +13,7 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from dashboard.evidence import EvidenceError, EvidenceStore
+from dashboard.evidence import DIAGNOSTIC_PATH, EvidenceError, EvidenceStore
 from dashboard.triage import Triage, title_for
 
 DOWNLOADS = threading.BoundedSemaphore(2)
@@ -132,7 +132,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     path = query['path'][0]
                     with self.evidence.file(batch, case, path) as (fd, size):
-                        self.evidence_headers('application/octet-stream', size, path.rsplit('/', 1)[-1])
+                        if path == DIAGNOSTIC_PATH:
+                            self.evidence_headers('text/plain; charset=utf-8', size, f'{batch}-{case}-block-diagnostic.txt')
+                        else:
+                            self.evidence_headers('application/octet-stream', size, path.rsplit('/', 1)[-1])
                         if body:
                             remaining = size
                             while remaining:
