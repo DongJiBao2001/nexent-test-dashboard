@@ -8,12 +8,13 @@ import {executionDiagnosticsHTML} from '../web/app.js';
 test('pre-execution blocks explain the stage and show recorded evidence inline',()=>{
   const html=executionDiagnosticsHTML({case_id:'C-1',result:'BLOCKED',block_diagnostics:{step:'用例计划',worker:'未启动',
     reasons:['批次计划缺少用例执行绑定','<unsafe>'],source:'plan.json',result_source:'checkpoints/results.jsonl',
-    evidence_uncreated:true}},'b-example');
+    evidence_uncreated:true,case_definition:{path:'test-e2e/cases/C-1/case.yaml',commit:'a'.repeat(40)}}},'b-example');
   assert.match(html,/阻断原因与执行记录/);
   assert.match(html,/批次计划缺少用例执行绑定/);
   assert.match(html,/checkpoints\/results\.jsonl/);
   assert.match(html,/没有生成用例级日志或附件/);
   assert.match(html,/下载诊断摘要/);
+  assert.match(html,/原因出处.*test-e2e\/cases\/C-1\/case.yaml @ aaaaaaaaaaaa/);
   assert.match(html,/diagnostics%2Fblock-diagnostic\.txt/);
   assert.match(html,/\/api\/evidence\/zip\?batch=b-example/);
   assert.doesNotMatch(html,/<unsafe>/);

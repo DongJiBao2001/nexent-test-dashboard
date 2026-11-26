@@ -43,7 +43,7 @@ class CollectorTests(unittest.TestCase):
         self.put(prefix + 'summary.json', summary or {'counts': count, 'planned': len(plan), 'recorded': len(results),
                     'status': 'FAILED', 'execution_complete': True, 'd6_complete': True})
         p = self.source / prefix / 'checkpoints/results.jsonl'
-        p.parent.mkdir(parents=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text('\n'.join(json.dumps(r) for r in results) + '\n', encoding='utf-8')
         return p.parent.parent
 
@@ -84,10 +84,34 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(row['evidence'], [])
         self.assertEqual(row['block_diagnostics'], {
             'step': '用例计划', 'worker': '未启动',
-            'reasons': ['用例定义已标记为阻断', '批次计划缺少用例执行绑定'],
+            'reasons': ['原批次只记录了用例的阻断状态，未记录具体是哪项前置条件未满足', '批次计划缺少用例执行绑定'],
             'source': 'plan.json', 'result_source': 'checkpoints/results.jsonl', 'evidence_uncreated': True,
             'plan': {'status': 'blocked', 'automation': None, 'has_execution_binding': False},
         })
+
+    def test_reviewed_block_reason_requires_the_original_batch_and_case_contract(self):
+        from dashboard.historical_block_reasons import REVIEWED_BATCH, REVIEWED_REASONS
+
+        cid = 'CHAT-TRAJECTORY-ISOLATION-D5-001'
+        revision, digest, explanation = REVIEWED_REASONS[cid]
+        record = {'case_id': cid, 'result': 'BLOCKED', 'reason': 'blocked', 'evidence': [],
+                  'git_last_modifier': {'commit': revision}}
+        case = {'case_id': cid, 'status': 'blocked', 'execution': None, 'contract_hash': 'sha256:' + digest}
+        for name, contract, expected in [(REVIEWED_BATCH, case, True),
+                                         (REVIEWED_BATCH, {**case, 'contract_hash': 'sha256:' + '1' * 64}, False),
+                                         ('other-batch', case, False)]:
+            with self.subTest(batch=name, contract=contract['contract_hash']):
+                self.batch(name, results=[record], plan=[contract])
+                index = collect(self.source, self.output)
+                position = next(i for i, item in enumerate(index['batches']) if item['batch'] == name)
+                row = self.load(index, position)['cases'][0]
+                diagnosis = row['block_diagnostics']
+                self.assertEqual('case_definition' in diagnosis, expected)
+                if expected:
+                    self.assertEqual(diagnosis['reasons'], [explanation])
+                    self.assertEqual(diagnosis['case_definition']['commit'], revision)
+                else:
+                    self.assertIn('未记录具体', row['reason'])
 
     def test_manual_and_retired_cases_do_not_advertise_missing_evidence(self):
         self.batch(results=[{'case_id': 'C-1', 'result': 'BLOCKED', 'reason': 'manual', 'evidence': []},

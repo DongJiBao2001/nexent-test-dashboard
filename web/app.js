@@ -501,9 +501,11 @@ async function updateCompare() {
 export function executionDiagnosticsHTML(row,batch) {
   const diagnosis=row.block_diagnostics;
   if(!diagnosis)return `<div class="detail-section"><h3>执行诊断摘要</h3><p>${e(row.execution_note||row.reason)}</p></div>`;
+  const definition=diagnosis.case_definition;
   return `<div class="detail-section"><h3>阻断原因与执行记录</h3>
     <dl class="detail-grid"><div><dt>阻断环节</dt><dd>${e(diagnosis.step)}</dd></div><div><dt>用例进程</dt><dd>${e(diagnosis.worker)}</dd></div></dl>
     <ul>${diagnosis.reasons.map(reason=>`<li>${e(reason)}</li>`).join('')}</ul>
+    ${definition?`<p>原因出处 <code>${e(definition.path)} @ ${e(definition.commit.slice(0,12))}</code> · 已核对批次计划的用例定义哈希</p>`:''}
     ${diagnosis.source?`<p>阻断依据 <code>${e(diagnosis.source)}</code></p>`:''}
     <p>结果记录 <code>${e(diagnosis.result_source)}</code> · ${e(LABELS[row.result]||row.result)}</p>
     ${diagnosis.evidence_uncreated?`<p class="data-note">该次用例未启动，没有生成用例级日志或附件。</p>

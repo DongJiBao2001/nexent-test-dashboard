@@ -65,6 +65,7 @@ def block_diagnostic(batch, row):
             or diagnostic.get('evidence_uncreated') is not True):
         return None
     plan = diagnostic.get('plan') or {}
+    definition = diagnostic.get('case_definition') or {}
     labels = {'active': '启用', 'blocked': '阻断', 'manual': '手工', 'automated': '自动化'}
     binding = plan.get('has_execution_binding')
     stamp = '未记录'
@@ -88,6 +89,8 @@ def block_diagnostic(batch, row):
         '执行绑定：' + ('有' if binding is True else '无' if binding is False else '未记录'),
         *(f'原因：{reason}' for reason in diagnostic['reasons']),
         f"阻断依据：{diagnostic['source'] or '未记录'}",
+        *([f"原因出处：{definition['path']} @ {definition['commit']}",
+           f"已核对的用例定义哈希：{definition['contract_hash']}"] if definition else []),
         f"结果台账：{diagnostic['result_source']}",
         '该次用例没有启动，未生成用例级日志或附件。',
     ]) + '\n').encode('utf-8')

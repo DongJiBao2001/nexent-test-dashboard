@@ -16,6 +16,7 @@ import time
 
 from dashboard.routing import apply_current, load_current
 from dashboard.evidence import PROFILES
+from dashboard.historical_block_reasons import reviewed_block_reason
 
 SCHEMA = 1
 MAX_JSON = 24 * 1024 * 1024
@@ -228,7 +229,7 @@ def block_diagnostics(raw, plan, load):
     if result == "BLOCKED" and status == raw.get("reason"):
         messages = []
         if status == "blocked":
-            messages.append("用例定义已标记为阻断")
+            messages.append("原批次只记录了用例的阻断状态，未记录具体是哪项前置条件未满足")
         if status == "manual" or plan.get("automation") == "manual":
             messages.append("手工用例，本批未自动执行")
         if status in ("active", "blocked", "manual") and "execution" in plan and not plan["execution"]:
@@ -362,6 +363,11 @@ def load_batch(source, folder, display_root):
                         "automation": planned_case.get("automation") if planned_case.get("automation") in ("automated", "manual") else None,
                         "has_execution_binding": bool(planned_case["execution"]) if "execution" in planned_case else None,
                     }
+                    reviewed = reviewed_block_reason(name, cid, case["contract_hash"], case["commit"])
+                    if reviewed:
+                        explanation, definition = reviewed
+                        reasons = [explanation]
+                        case["block_diagnostics"].update(reasons=reasons, case_definition=definition)
                 case["reason"] = "；".join(reasons)
                 if evidence_uncreated:
                     case["evidence"] = []

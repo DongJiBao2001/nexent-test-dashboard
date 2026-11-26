@@ -165,6 +165,8 @@ class EvidenceTests(unittest.TestCase):
             'executed_at': '2026-11-23T11:26:24Z', 'block_diagnostics': {
                 'evidence_uncreated': True, 'source': 'plan.json', 'result_source': 'checkpoints/results.jsonl',
                 'step': '用例计划', 'worker': '未启动', 'reasons': ['手工用例，本批未自动执行'],
+                'case_definition': {'path': 'test-e2e/cases/MANUAL-BLOCKED/case.yaml',
+                                    'commit': 'a' * 40, 'contract_hash': 'sha256:' + 'b' * 64},
                 'plan': {'status': 'manual', 'automation': 'manual', 'has_execution_binding': False}}})
         self.publish()
         archive_path = f'{self.batch}/{cid}/{DIAGNOSTIC_PATH}'
@@ -172,6 +174,7 @@ class EvidenceTests(unittest.TestCase):
             text = os.read(fd, size)
         self.assertIn('北京时间）：2026/11/23 19:26:24', text.decode())
         self.assertIn('执行绑定：无', text.decode())
+        self.assertIn('原因出处：test-e2e/cases/MANUAL-BLOCKED/case.yaml', text.decode())
         with zipfile.ZipFile(io.BytesIO(self.store.bundle(self.bid, cid))) as archive:
             self.assertEqual(archive.namelist(), [DIAGNOSTIC_PATH])
             self.assertEqual(archive.read(DIAGNOSTIC_PATH), text)
