@@ -49,6 +49,8 @@ def allowed_file(path):
     if any(DENIED.search(p) for p in components[start:]):
         return False
     name = components[-1].lower()
+    if name == 'block-diagnostic.json':
+        return start > 0 and len(components) == start + 1
     return (Path(name).suffix in {'.log', '.xml', '.png', '.jpg', '.jpeg', '.webp'}
             or name in JSON_NAMES or name == 'trace.zip' or name.endswith('.trace.zip'))
 

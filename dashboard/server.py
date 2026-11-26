@@ -180,7 +180,6 @@ class Handler(BaseHTTPRequestHandler):
     def triage_request(self, route):
         store, snapshot = self.triage, self.evidence.snapshot
         if self.command == 'POST':
-            actor = store.identity(self.headers.get('X-Dashboard-Token', ''))
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json' or self.headers.get('Transfer-Encoding'):
                 raise EvidenceError(400, '请提交 JSON 表单')
             length = self.headers.get('Content-Length', '')
@@ -195,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.connection.settimeout(None)
             if not isinstance(data, dict):
                 raise EvidenceError(400, '表单格式无效')
-            return store.save(data, actor, snapshot)
+            return store.save(data, snapshot)
 
         try:
             params = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query, max_num_fields=8).items()}
@@ -219,8 +218,6 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'[1-9][0-9]{0,15}', issue):
                 raise EvidenceError(400, '问题编号无效')
             return store.occurrences(int(issue), params.get('from', ''), params.get('to', ''))
-        if route == '/api/triage/identity':
-            return {'name': store.identity(self.headers.get('X-Dashboard-Token', ''))}
         raise EvidenceError(404, '查询不存在')
 
     def respond_bulk(self, route):

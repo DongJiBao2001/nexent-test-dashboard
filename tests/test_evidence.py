@@ -75,6 +75,17 @@ class EvidenceTests(unittest.TestCase):
         with self.store.file(self.bid, self.cid, f'cases/{self.cid}/step-1.log') as (fd, size):
             self.assertEqual(os.read(fd, size), b'original log')
 
+    def test_block_diagnostic_is_downloadable_only_at_case_root(self):
+        content = b'{"phase":"CASE_PLAN","worker_started":false}'
+        (self.case / 'block-diagnostic.json').write_bytes(content)
+        (self.case / 'runtime/block-diagnostic.json').write_bytes(content)
+        filename = f'cases/{self.cid}/block-diagnostic.json'
+        files = {item['path'] for item in self.store.inventory(self.bid, self.cid)['files']}
+        self.assertIn(filename, files)
+        self.assertNotIn(f'cases/{self.cid}/runtime/block-diagnostic.json', files)
+        with self.store.file(self.bid, self.cid, filename) as (fd, size):
+            self.assertEqual(os.read(fd, size), content)
+
     def test_archive_contains_only_allowed_files(self):
         with zipfile.ZipFile(io.BytesIO(self.store.bundle(self.bid, self.cid))) as archive:
             self.assertEqual(len(archive.namelist()), 2)

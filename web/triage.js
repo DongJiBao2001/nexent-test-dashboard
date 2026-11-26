@@ -5,18 +5,13 @@ export const STATUS = {PENDING:'待分析', CONFIRMED:'已确认', RETEST:'待�
 const eligible = new Set(['FAIL','AUTOMATION_ERROR','TIMEOUT','BLOCKED','BLOCKED_BY_DEPENDENCY','CLEANUP_FAILED','EXECUTION_FAILED']);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const canTriage = value => eligible.has(value);
-const tokenKey = 'nexent-dashboard-editor';
 
 export async function api(endpoint, params={}, options={}) {
   const url = new URL('api/triage/'+endpoint, import.meta.url);
   url.search = new URLSearchParams(params);
   const response = await fetch(url, {cache:'no-store', ...options});
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(result.error || '失败分析暂不可用');
-    error.status = response.status;
-    throw error;
-  }
+  if (!response.ok) throw new Error(result.error || '失败分析暂不可用');
   return result;
 }
 
@@ -69,42 +64,16 @@ export function showEditor(container, {batch, caseId, record, batches, onSave, o
         <p data-triage-action-hint hidden></p>
       </details>`:''}
       <div class="triage-actions"><button class="button primary" type="submit">保存分析</button>
-        <button type="button" class="button" data-triage-token>编辑身份</button>
         <span role="status" data-triage-message></span></div>
-      <section class="triage-identity" hidden>
-        <label>个人编辑令牌<input name="token" type="password" autocomplete="off" spellcheck="false"></label>
-        <button type="button" class="button" data-triage-login>验证令牌</button>
-        <button type="button" class="text-link" data-triage-logout>清除令牌</button>
-      </section>
     </form>
     ${record?`<details class="triage-history" data-triage-history><summary>修改历史</summary><div></div></details>`:''}`;
   const form = container.querySelector('form');
   const message = text => {form.querySelector('[data-triage-message]').textContent=text;};
-  const identity = form.querySelector('.triage-identity');
-  form.querySelector('[data-triage-token]').onclick = () => {identity.hidden=!identity.hidden;};
-  form.querySelector('[data-triage-logout]').onclick = () => {
-    sessionStorage.removeItem(tokenKey);
-    form.elements.token.value='';
-    message('已清除本次会话的令牌');
-  };
-  function secure() {
-    if (!globalThis.isSecureContext) {
-      message('填写请使用 HTTPS 或 SSH 隧道打开看板');
-      return false;
-    }
-    return true;
-  }
-  form.querySelector('[data-triage-login]').onclick = async () => {
-    if (!secure()) return;
-    try {
-      const token = form.elements.token.value.trim();
-      const result = await api('identity',{}, {headers:{'X-Dashboard-Token':token}});
-      sessionStorage.setItem(tokenKey,token);
-      form.elements.token.value='';
-      identity.hidden=true;
-      message('编辑身份：'+result.name);
-    } catch (error) {message(error.message);}
-  };
+  const formValues = () => new URLSearchParams(new FormData(form)).toString();
+  const initialValues = formValues();
+  const updateDirty = () => {form.dataset.dirty=String(action!=='save' || formValues()!==initialValues);};
+  form.addEventListener('input',updateDirty);
+  form.addEventListener('change',updateDirty);
   const submit = form.querySelector('[type=submit]');
   const number = form.elements.issue_number;
   for (const button of form.querySelectorAll('[data-triage-action]')) {
@@ -117,6 +86,7 @@ export function showEditor(container, {batch, caseId, record, batches, onSave, o
       hint.textContent = action==='split'?'保存后仅将当前用例拆出，问题单编号清空。':'填写新编号后保存，仅改关联当前用例。';
       form.querySelector('[data-triage-action=save]').hidden = action==='save';
       submit.textContent = {save:'保存分析','change-number':'保存新关联',split:'确认拆分'}[action];
+      updateDirty();
       message('');
       if (action==='change-number') {number.focus();number.select();}
     };
@@ -125,21 +95,17 @@ export function showEditor(container, {batch, caseId, record, batches, onSave, o
   if (retestLink) retestLink.onclick=()=>openRecord(verification.batch,verification.case_id);
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!secure()) return;
-    const token = sessionStorage.getItem(tokenKey);
-    if (!token) {identity.hidden=false;message('先验证个人编辑令牌，再保存');return;}
     if (action==='change-number'&&!number.value.trim()) {message('请填写新的问题单编号');number.focus();return;}
     const data = Object.fromEntries(new FormData(form));
-    delete data.token;
     Object.assign(data,{batch:batch.id,case_id:caseId,action,issue_id:linked||null,
       occurrence_version:record?.occurrence_version||0,issue_version:record?.version||0,
       clear_verification:Boolean(form.elements.clear_verification?.checked)});
     submit.disabled=true;
     try {
-      const saved=await api('save',{}, {method:'POST',headers:{'Content-Type':'application/json','X-Dashboard-Token':token},body:JSON.stringify(data)});
+      const saved=await api('save',{}, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      form.dataset.dirty='false';
       onSave(saved);
     } catch (error) {
-      if (error.status===401){sessionStorage.removeItem(tokenKey);identity.hidden=false;}
       message(error.message);
     } finally {submit.disabled=false;}
   };

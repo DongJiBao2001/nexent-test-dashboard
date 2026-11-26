@@ -3,6 +3,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {routingBannerHTML, responsibilityFor, filterValues, filterCaseRows, changeCaseFilter, multiFilterTitle, multiFilterHTML, compareCases, csvCell, escapeHTML, formatDate, evidenceURL, bulkCaseIDs, bulkTimeoutMs, readBulkArchive, bulkDialogHTML, evidenceDownloadLink} from '../web/app.js';
 import {readFileSync} from 'node:fs';
+import {executionDiagnosticsHTML, blockDiagnosticText} from '../web/app.js';
+
+test('pre-execution blocks explain the stage and show recorded evidence inline',()=>{
+  const html=executionDiagnosticsHTML({result:'BLOCKED',block_diagnostics:{step:'用例计划',worker:'未启动',
+    reasons:['批次计划缺少用例执行绑定','<unsafe>'],source:'plan.json',result_source:'checkpoints/results.jsonl',
+    evidence_uncreated:true}});
+  assert.match(html,/阻断原因与执行记录/);
+  assert.match(html,/批次计划缺少用例执行绑定/);
+  assert.match(html,/checkpoints\/results\.jsonl/);
+  assert.match(html,/没有生成用例级日志或附件/);
+  assert.match(html,/下载诊断摘要/);
+  assert.doesNotMatch(html,/<unsafe>/);
+  assert.match(executionDiagnosticsHTML({result:'FAIL',reason:'既有摘要'}),/既有摘要/);
+});
+
+test('downloaded diagnostic identifies a generated historical summary and the recorded manual block',()=>{
+  const batch={id:'b-example',batch:'example-run'};
+  const row={case_id:'DEP-EXAMPLE',stage:'D5',profile:'local',result:'BLOCKED',executed_at:'2026-11-23T11:26:24Z',
+    block_diagnostics:{step:'用例计划',worker:'未启动',reasons:['手工用例，本批未自动执行'],source:'plan.json',
+      result_source:'checkpoints/results.jsonl',plan:{status:'manual',automation:'manual',has_execution_binding:false}}};
+  const text=blockDiagnosticText(batch,row);
+  assert.match(text,/根据批次记录生成/);
+  assert.match(text,/北京时间.*19:26:24/);
+  assert.match(text,/用例状态：手工/);
+  assert.match(text,/执行绑定：无/);
+  assert.match(text,/手工用例，本批未自动执行/);
+  assert.match(text,/checkpoints\/results\.jsonl/);
+});
 
 test('one owner uses the current map consistently for filters',()=>{
   const raw={case_id:'C-1',owner:'Old',domain:'Old',result:'FAIL',current_responsibility:{owner:'New',domain:'Runtime',status:'ASSIGNED',basis:'Feature override'}};

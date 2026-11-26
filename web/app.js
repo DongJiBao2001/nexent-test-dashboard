@@ -21,6 +21,7 @@ const VIEWS = {overview:'全量测试总览',history:'历史测试批次',cases:
 const TRIAGE_LABEL = {...CATEGORY, ...STATUS};
 const KINDS = {daily:'正式全量',targeted:'定向补跑',recovery:'恢复验证',unknown:'类型未确认'};
 const STAGE_NAMES = ['构建部署','组件契约','接口契约','集成测试','浏览器流程','可靠性验证','报告收口'];
+const REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 
 export function escapeHTML(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -195,7 +196,7 @@ export function compareCases(before, after) {
 
 const state = {index:null,batch:null,selected:null,view:'overview',cache:new Map(),page:0,
   triage:null,triageError:'',stats:{from:'',to:'',category:'',offset:0},
-  selectedCases:new Set(),bulk:null,
+  selectedCases:new Set(),bulk:null,refreshPending:false,indexCheckedAt:0,
   filters:{q:'',stage:[],owner:[],result:[],onlyFailed:true},historyKind:'daily',historyFilters:{from:'',to:'',status:'',branch:''},compareId:null,compareRows:[],compareType:'',comparePage:0,loading:false};
 const $ = selector => document.querySelector(selector);
 function toast(message) {$('#toast').textContent=message;$('#toast').hidden=false;setTimeout(()=>{$('#toast').hidden=true;},2600);}
@@ -239,14 +240,27 @@ async function selectBatch(id,view) {
   }
   catch(error){$('#content').innerHTML=empty('无法加载这个批次',error.message);}
 }
+function deferRefreshWhileDetailOpen() {
+  if (!$('#detail-dialog').open) return false;
+  state.refreshPending=true;
+  return true;
+}
+function hasUnsavedAnalysis() {
+  return Boolean($('#detail-dialog[open] .triage-form[data-dirty=true]'));
+}
+function canCloseDetail() {
+  return !hasUnsavedAnalysis() || window.confirm('失败分析尚未保存。确定要关闭详情吗？');
+}
 async function refresh(initial=false) {
-  if(state.loading)return;state.loading=true;$('#refresh').disabled=true;
+  if(deferRefreshWhileDetailOpen() || state.loading)return;
+  state.refreshPending=false;state.loading=true;$('#refresh').disabled=true;
   try {
     const response=await fetch('/data/index.json',{cache:'no-store'});
     if(!response.ok)throw Error('尚未生成看板数据，请检查独立采集器');
     const index=await response.json();
     if(index.schema_version!==1 || !Array.isArray(index.batches))throw Error('数据索引版本不受支持');
-    state.index=index;
+    if(deferRefreshWhileDetailOpen())return;
+    state.index=index;state.indexCheckedAt=Date.now();
     const chosen=new URL(location.href).searchParams.get('batch');
     const id=(initial && index.batches.some(b=>b.id===chosen)?chosen:null) || state.selected || index.latest_daily || index.batches[0]?.id;
     $('#batch-select').innerHTML=index.batches.map(b=>`<option value="${e(b.id)}">${e(formatOption(b))}</option>`).join('') || '<option>暂无批次</option>';
@@ -255,16 +269,19 @@ async function refresh(initial=false) {
     else {state.batch=null;render();}
     updateFreshness();
   } catch(error){
+    if(deferRefreshWhileDetailOpen())return;
     $('#freshness').textContent='数据读取失败';$('#freshness').classList.add('stale');
     if(!state.index)$('#content').innerHTML=empty('暂时无法连接数据源',error.message);
     else {renderBanners(error.message);toast('刷新失败，保留上次数据');}
   } finally{state.loading=false;$('#refresh').disabled=false;}
 }
+function staleIndex() {
+  const age=state.indexCheckedAt-Date.parse(state.index.generated_at);
+  return !Number.isFinite(age) || age>3*60*1000;
+}
 function updateFreshness() {
-  if(!state.index)return;
-  const age=(Date.now()-Date.parse(state.index.generated_at))/1000;
   $('#freshness').textContent=`采集于 ${formatDate(state.index.generated_at,true)}`;
-  $('#freshness').classList.toggle('stale',!Number.isFinite(age)||age>180);
+  $('#freshness').classList.toggle('stale',staleIndex());
 }
 function renderBanners(error) {
   if(!state.index)return;
@@ -276,7 +293,7 @@ function renderBanners(error) {
   }
   if(error)output.push(`<div class="banner danger">刷新失败，展示上次快照：${e(error)}</div>`);
   if(state.index.batches.find(b=>b.id===state.selected)?.source_available===false)output.push('<div class="banner info">原始批次已移出可读目录或元数据损坏。当前展示保留的历史脱敏快照，不声称原件仍可访问。</div>');
-  if(Date.now()-Date.parse(state.index.generated_at)>180000)output.push('<div class="banner info">采集数据已超过 3 分钟未更新。请检查采集器；页面中的旧结果不会被标为最新实时结果。</div>');
+  if(staleIndex())output.push('<div class="banner info">上次读取时的采集数据已超过 3 分钟或采集时间未知。可手动刷新核对。</div>');
   if(state.batch?.warnings.length)output.push(`<div class="banner info"><div><b>该批次存在 ${state.batch.warnings.length} 项数据完整性提示</b><p>${e(state.batch.warnings.join(' · '))}。结果不自动补为通过。</p></div></div>`);
   if(state.index.errors.length)output.push(`<div class="banner info"><div>有 ${state.index.errors.length} 个批次暂不可读取或解析。其余批次不受影响，原始数据与权限未修改。</div><button class="text-link" data-action="data-errors">查看详情 →</button></div>`);
   $('#banners').innerHTML=output.join('');
@@ -385,7 +402,10 @@ async function updateStats() {
 }
 
 async function openRecord(batch,id) {
-  if ($('#detail-dialog').open) $('#detail-dialog').close();
+  if ($('#detail-dialog').open) {
+    if (!canCloseDetail()) return;
+    $('#detail-dialog').close();
+  }
   await selectBatch(batch,'cases');
   if (state.batch?.id===batch) detail(id);
   else toast('当前看板没有这条历史批次快照');
@@ -478,6 +498,39 @@ async function updateCompare() {
     $('#compare-results').innerHTML=`<div class="compare-counts">${Object.entries(types).map(([type,count])=>`<button class="button compare-chip" data-compare-type="${e(type)}"><strong>${count}</strong>${e(type)}</button>`).join('')}<button class="button" data-compare-type="">重置筛选</button></div><div class="table-wrap">${shown.length?`<table><thead><tr><th>Case-ID</th><th>对比分类</th><th>基准结果</th><th>当前结果</th><th>负责人</th></tr></thead><tbody>${shown.slice(state.comparePage*size,(state.comparePage+1)*size).map(r=>`<tr><td class="mono">${e(r.id)}</td><td>${e(r.type)}</td><td>${r.before?pill(r.before.result):'—'}</td><td>${r.after?pill(r.after.result):'—'}</td><td>${e(responsibilityFor(r.after||r.before).owner)}</td></tr>`).join('')}</tbody></table>`:empty('没有匹配的变化')}</div><div class="pagination"><span>共 ${shown.length} 条 · 每页 ${size} 条</span><div><button class="button" data-compare-page="-1" ${state.comparePage===0?'disabled':''}>上一页</button><span>${shown.length?state.comparePage+1:0} / ${Math.ceil(shown.length/size)}</span><button class="button" data-compare-page="1" ${(state.comparePage+1)*size>=shown.length?'disabled':''}>下一页</button></div></div>`;
   }catch(error){$('#compare-results').innerHTML=empty('无法完成对比',error.message);}
 }
+export function executionDiagnosticsHTML(row) {
+  const diagnosis=row.block_diagnostics;
+  if(!diagnosis)return `<div class="detail-section"><h3>执行诊断摘要</h3><p>${e(row.execution_note||row.reason)}</p></div>`;
+  return `<div class="detail-section"><h3>阻断原因与执行记录</h3>
+    <dl class="detail-grid"><div><dt>阻断环节</dt><dd>${e(diagnosis.step)}</dd></div><div><dt>用例进程</dt><dd>${e(diagnosis.worker)}</dd></div></dl>
+    <ul>${diagnosis.reasons.map(reason=>`<li>${e(reason)}</li>`).join('')}</ul>
+    ${diagnosis.source?`<p>阻断依据 <code>${e(diagnosis.source)}</code></p>`:''}
+    <p>结果记录 <code>${e(diagnosis.result_source)}</code> · ${e(LABELS[row.result]||row.result)}</p>
+    ${diagnosis.evidence_uncreated?`<p class="data-note">该次用例未启动，没有生成用例级日志或附件。</p><button type="button" class="button" data-action="download-diagnostic" data-id="${e(row.case_id)}">下载诊断摘要</button>`:''}</div>`;
+}
+export function blockDiagnosticText(batch,row) {
+  const diagnosis=row.block_diagnostics;
+  const plan=diagnosis.plan||{};
+  const label={active:'启用',blocked:'阻断',manual:'手工',automated:'自动化'};
+  const lines=[
+    '用例阻断诊断摘要（由看板根据批次记录生成）',
+    `批次：${batch.batch} (${batch.id})`,
+    `用例：${row.case_id} · ${row.title||'未记录标题'}`,
+    `测试阶段 / 部署分组：${row.stage} / ${row.profile}`,
+    `结果记录时间（北京时间）：${formatDate(row.executed_at,true)}`,
+    `结果：${LABELS[row.result]||row.result} (${row.result})`,
+    `阻断环节：${diagnosis.step}`,
+    `用例进程：${diagnosis.worker}`,
+    `用例状态：${label[plan.status]||'未记录'}`,
+    `自动化类型：${label[plan.automation]||'未记录'}`,
+    `执行绑定：${plan.has_execution_binding===true?'有':plan.has_execution_binding===false?'无':'未记录'}`,
+    ...diagnosis.reasons.map(reason=>`原因：${reason}`),
+    `阻断依据：${diagnosis.source||'未记录'}`,
+    `结果台账：${diagnosis.result_source}`,
+    '该次用例没有启动，未生成用例级日志或附件。',
+  ];
+  return lines.join('\n')+'\n';
+}
 function detail(id) {
   if (id==='@deployment' && state.triage?.deployment_review) {
     $('#detail-body').innerHTML='<div class="dialog-head"><h2>D0 构建／部署／预检</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"></div>';
@@ -487,11 +540,14 @@ function detail(id) {
   }
   const r=state.batch.cases.find(c=>c.case_id===id);if(!r)return;
   const field=(name,value)=>`<div><dt>${name}</dt><dd>${e(value)}</dd></div>`;
-  $('#detail-body').innerHTML=`<div class="dialog-head"><div><h2 class="mono">${e(r.case_id)}</h2><p>${e(r.title)}</p></div><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"><dl class="detail-grid">${field('阶段 / 部署分组',r.stage+' / '+r.profile)}${field('执行结果',LABELS[r.result]||r.result)}${field('负责人',responsibilityFor(r).owner)}${field('责任模块',domain(responsibilityFor(r).domain))}${field('Git 最后修改者（不是缺陷归因）',r.author)}${field('相关提交',r.commit || '未记录')}${field('用例耗时',elapsed(r.duration))}${field('执行时间',formatDate(r.executed_at,true))}${field('验收映射',LABELS[r.acceptance]||r.acceptance)}${field('语义审查',LABELS[r.semantic_review]||r.semantic_review)}</dl><div class="detail-section"><h3>执行诊断摘要</h3><p>${e(r.reason)}</p></div><div class="detail-section"><h3>责任田依据</h3><p>${e(responsibilityFor(r).basis)}</p></div><div class="detail-section"><h3>Local evidence</h3>${r.evidence.map(p=>`<div class="evidence-path">${e(p)}</div>`).join('')}<button class="button" data-action="copy-evidence" data-id="${e(r.case_id)}">复制证据路径</button><p>路径在 Ubuntu 上。下方可下载允许类型的证据；配置、密钥和原始输入不提供下载，也不声称已同步。</p></div></div>`;
-  const section=document.createElement('section');
-  section.className='detail-section';
-  section.innerHTML=`<h3>测试机证据下载</h3><p>查看并下载当前用例在测试机上的证据。</p><button class="button" data-action="load-evidence">查看可下载证据</button><div id="evidence-files" data-batch="${e(state.batch.id)}" data-case="${e(id)}"></div>`;
-  $('#detail-body .dialog-body').append(section);
+  const paths=r.evidence.length?`<div class="detail-section"><h3>Local evidence</h3>${r.evidence.map(p=>`<div class="evidence-path">${e(p)}</div>`).join('')}<button class="button" data-action="copy-evidence" data-id="${e(r.case_id)}">复制证据路径</button><p>路径在 Ubuntu 上。下方可下载允许类型的证据；配置、密钥和原始输入不提供下载，也不声称已同步。</p></div>`:'';
+  $('#detail-body').innerHTML=`<div class="dialog-head"><div><h2 class="mono">${e(r.case_id)}</h2><p>${e(r.title)}</p></div><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body"><dl class="detail-grid">${field('阶段 / 部署分组',r.stage+' / '+r.profile)}${field('执行结果',LABELS[r.result]||r.result)}${field('负责人',responsibilityFor(r).owner)}${field('责任模块',domain(responsibilityFor(r).domain))}${field('Git 最后修改者（不是缺陷归因）',r.author)}${field('相关提交',r.commit || '未记录')}${field('用例耗时',elapsed(r.duration))}${field(r.block_diagnostics?'结果记录时间':'执行时间',formatDate(r.executed_at,true))}${field('验收映射',LABELS[r.acceptance]||r.acceptance)}${field('语义审查',LABELS[r.semantic_review]||r.semantic_review)}</dl>${executionDiagnosticsHTML(r)}<div class="detail-section"><h3>责任田依据</h3><p>${e(responsibilityFor(r).basis)}</p></div>${paths}</div>`;
+  if (!r.block_diagnostics?.evidence_uncreated && !r.execution_note) {
+    const section=document.createElement('section');
+    section.className='detail-section';
+    section.innerHTML=`<h3>测试机证据下载</h3><p>查看并下载当前用例在测试机上的证据。</p><button class="button" data-action="load-evidence">查看可下载证据</button><div id="evidence-files" data-batch="${e(state.batch.id)}" data-case="${e(id)}"></div>`;
+    $('#detail-body .dialog-body').append(section);
+  }
   if (canTriage(r.result)) attachTriage($('#detail-body .dialog-body'),id);
   if (!$('#detail-dialog').open)$('#detail-dialog').showModal();
 }
@@ -647,7 +703,7 @@ function bind() {
     if(target.hasAttribute('data-compare-type')){state.compareType=target.dataset.compareType;state.comparePage=0;updateCompare();}
     if(target.dataset.comparePage){state.comparePage+=Number(target.dataset.comparePage);updateCompare();}
     if(target.dataset.launch){const launch=state.index.launches.find(l=>l.id===target.dataset.launch);if(launch)clipboard(launch.source_path);}
-    if(target.dataset.action==='close-dialog')$('#detail-dialog').close();
+    if(target.dataset.action==='close-dialog' && canCloseDetail())$('#detail-dialog').close();
     if(target.dataset.action==='clear-selection'){state.selectedCases.clear();updateCaseTable();}
     if(target.dataset.action==='bulk-selected')openBulk('selected');
     if(target.dataset.action==='bulk-filtered')openBulk('filtered');
@@ -656,6 +712,13 @@ function bind() {
     if(target.dataset.action==='bulk-stop')stopBulk();
     if(target.dataset.action==='bulk-manifest'&&state.bulk?.plan)saveDownload(new Blob([JSON.stringify(state.bulk.plan,null,2)],{type:'application/json'}),`${state.bulk.batch}-evidence-plan.json`);
     if(target.dataset.action==='load-evidence')loadEvidence();
+    if(target.dataset.action==='download-diagnostic'){
+      const row=state.batch?.cases.find(item=>item.case_id===target.dataset.id);
+      if(row?.block_diagnostics?.evidence_uncreated){
+        const body=blockDiagnosticText(state.batch,row);
+        saveDownload(new Blob([body],{type:'text/plain;charset=utf-8'}),`${state.batch.id}-${row.case_id}-block-diagnostic.txt`);
+      }
+    }
     if(target.dataset.action==='data-errors'){
       $('#detail-body').innerHTML=`<div class="dialog-head"><h2>数据源可读性提示</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-body">${state.index.errors.map(r=>`<div class="detail-section"><h3>${e(r.error)}</h3><div class="evidence-path">${e(r.batch)}</div></div>`).join('')}<p class="data-note">看板不会为了读取历史报告而修改原始目录权限。已采集的有效快照会继续保留。</p></div>`;
       $('#detail-dialog').showModal();
@@ -694,10 +757,20 @@ function bind() {
       if(activeMenu){event.preventDefault();activeMenu.querySelector('summary').focus();}
     }
   });
-  $('#detail-dialog').addEventListener('click',event=>{if(event.target===$('#detail-dialog'))$('#detail-dialog').close();});
-  $('#detail-dialog').addEventListener('close',()=>stopBulk());
+  const dialog=$('#detail-dialog');
+  dialog.addEventListener('click',event=>{if(event.target===dialog && canCloseDetail())dialog.close();});
+  dialog.addEventListener('cancel',event=>{if(!canCloseDetail())event.preventDefault();});
+  dialog.addEventListener('close',()=>{
+    stopBulk();
+    if(state.refreshPending)refresh();
+  });
+  window.addEventListener('beforeunload',event=>{
+    if(!hasUnsavedAnalysis())return;
+    event.preventDefault();
+    event.returnValue=true;
+  });
 }
 if(typeof document!=='undefined'){
   const initialView=new URL(location.href).searchParams.get('view');if(Object.hasOwn(VIEWS,initialView))state.view=initialView;
-  bind();refresh(true);setInterval(()=>refresh(),60000);setInterval(updateFreshness,15000);
+  bind();refresh(true);setInterval(()=>refresh(),REFRESH_INTERVAL_MS);
 }

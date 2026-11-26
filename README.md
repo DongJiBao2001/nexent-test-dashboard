@@ -91,17 +91,11 @@ Web 新增 repository-daily 的只读挂载；不会写原件、改变权限或�
 Ubuntu 部署前创建由 UID 1000 私有读写的持久目录 `/home/jason/nexent-test-dashboard/triage`。
 只给 Web 容器挂载该目录为可写。SQLite 文件位于该目录，不随镜像重建。
 有测试数据的共享环境里，通过 HTTPS 或现有 SSH 隧道进入看板。
-运维按实际姓名分别签发令牌，私下交给对应成员。重复签发会立即替换旧令牌。
-
-```bash
-docker compose exec -T web python -m dashboard.triage issue-token --db /triage/triage.sqlite3 --name '成员姓名'
-docker compose exec -T web python -m dashboard.triage revoke-token --db /triage/triage.sqlite3 --name '成员姓名'
-```
-
-点「编辑身份」粘贴个人令牌并验证。令牌仅保留在当前页面会话，服务端只保存令牌哈希。
-所有已发令牌的成员可以更新团队问题，修改会记录实际身份、时间和修改后的内容。
+能访问看板的成员可以在详情中填写失败原因和处理结果，点击「保存分析」即可。
+新修改统一记为「匿名编辑」，保留时间、修改后的内容和已有历史记录。
+看板每小时刷新批次数据，也可用右上角按钮手动刷新。详情打开时暂停刷新，关闭后补刷；未保存的失败分析会在关闭详情或离开页面时提示确认。
 同时编辑时，后提交的过期表单会提示冲突。刷新后重新应用变更。
-团队入口的查看权限沿用现有看板。分析表单里填写脱敏说明和证据引用。
+分析表单里填写脱敏说明和证据引用。
 要备份或迁移分析数据库，用 SQLite `Connection.backup` 生成一致副本。
 
 ## Responsibility routing

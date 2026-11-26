@@ -15,6 +15,7 @@ import tempfile
 import time
 
 from dashboard.routing import apply_current, load_current
+from dashboard.evidence import PROFILES
 
 SCHEMA = 1
 MAX_JSON = 24 * 1024 * 1024
@@ -23,6 +24,15 @@ CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,150}$")
 STAGES = [f"D{i}" for i in range(7)]
 NON_ACTIONABLE = {"PASS", "RETIRED", "SKIPPED_BY_POLICY", "SKIPPED"}
 TERMINAL = {"PASSED", "FAILED", "INCOMPLETE", "COMPLETE", "INTERRUPTED"}
+BLOCKED = {"BLOCKED", "BLOCKED_BY_DEPENDENCY"}
+RESULT_FILES = {"checkpoint": "checkpoints/results.jsonl", "journal": "results.journal.jsonl"}
+ASSET_REASONS = {
+    "CASE_EXECUTION_MISSING": "缺少执行定义",
+    "CASE_SCRIPT_MISSING": "缺少执行脚本",
+    "CASE_SELECTOR_MISSING": "缺少执行选择器",
+    "CASE_PREPARATION_MISSING": "缺少用例前置准备声明",
+    "CASE_EXECUTION_INVALID": "执行定义无效",
+}
 SECRET = re.compile(
     r"(?i)(?:bearer\s+[^\s,;\"']+|(?:password|passwd|secret|access[_-]?key|api[_-]?key|"
     r"authorization|token)\s*[=:]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;}]+)|"
@@ -122,13 +132,21 @@ def rows_jsonl(root, relative, warnings):
     return rows
 
 
-def reason_summary(value, result):
+def known_reason(value):
     """Publish fixed diagnostic descriptions, not free-form error bodies."""
-    value = str(value or "")
+    value = value.lower() if isinstance(value, str) else ""
     rules = [
         ("LRUCache is not a constructor", "jsdom / LRUCache 依赖初始化失败"),
         ("Executable doesn't exist", "Playwright 所需浏览器可执行文件缺失"),
         ("requires a per-case preparation", "用例缺少强制的前置准备声明"),
+        ("Case execution asset is missing or invalid", "用例执行资产缺失或无效"),
+        ("locked D1 jsdom/CSS", "锁定的 D1 jsdom/CSS 依赖未通过运行验证"),
+        ("locked D4 Chromium", "锁定的 D4 Chromium 未通过启动验证"),
+        ("locked product frontend Chromium", "产品前端锁定的 Chromium 未通过启动验证"),
+        ("missing locked vitest toolchain", "缺少锁定的 Vitest 工具链"),
+        ("missing locked playwright toolchain", "缺少锁定的 Playwright 工具链"),
+        ("Node.js >=22", "Node.js 缺失、版本不满足 22+ 或无法验证"),
+        ("identity mismatch", "依赖资源的身份或归属校验失败"),
         ("Traditional UT file does not exist", "变更记录引用的 UT 文件不存在"),
         ("clean checkout", "工作区不干净，代码同步门禁拦截"),
         ("Formal asset validation failed", "正式测试资产校验失败，尚未进入用例执行"),
@@ -138,8 +156,15 @@ def reason_summary(value, result):
         ("AssertionError", "测试断言未通过；需核对原始证据"),
     ]
     for marker, message in rules:
-        if marker.lower() in value.lower():
+        if marker.lower() in value:
             return message
+    return ""
+
+
+def reason_summary(value, result):
+    matched = known_reason(value)
+    if matched:
+        return matched
     return {
         "PASS": "执行通过；验收完整性另列", "RETIRED": "退役，不参与通过率分母",
         "SKIPPED_BY_POLICY": "按策略跳过", "SKIPPED": "跳过，原因见原报告",
@@ -148,6 +173,76 @@ def reason_summary(value, result):
         "NOT_EXECUTED": "计划内但未执行，不计为通过", "AUTOMATION_ERROR": "自动化执行异常，不能直接判定为环境问题",
         "FAIL": "测试未通过；产品、用例或环境原因待分析",
     }.get(result, "原始摘要未直接发布，请按 Local evidence 查证")
+
+
+def block_diagnostics(raw, plan, load):
+    """Find case-specific receipts, publishing only known diagnostic descriptions."""
+    cid, result = raw["case_id"], raw["result"]
+    profile = raw.get("deployment_profile")
+    prefixes = [f"profiles/{profile}/", ""] if isinstance(profile, str) and profile in PROFILES else [""]
+    for prefix in prefixes:
+        for filename, label in (("asset-validation.json", "执行资产校验"),
+                                ("d0/static-assets.json", "静态测试资产预检"),
+                                ("d0/runtime-preflight.json", "运行环境预检")):
+            source = prefix + filename
+            document = load(source)
+            blocked = document.get("blocked_cases")
+            if not isinstance(blocked, (list, dict)) or cid not in blocked:
+                continue
+            if filename == "asset-validation.json":
+                issues = document.get("issues")
+                messages = [ASSET_REASONS[issue["code"]] for issue in issues
+                            if isinstance(issue, dict) and issue.get("case_id") == cid
+                            and issue.get("severity") == "CASE_BLOCKED"
+                            and isinstance(issue.get("code"), str) and issue["code"] in ASSET_REASONS
+                            ] if isinstance(issues, list) else []
+                fallback = "用例执行资产缺失或无效"
+            elif filename == "d0/static-assets.json":
+                messages = []
+                fallback = "用例依赖的静态测试资产未就绪"
+            else:
+                problems = blocked.get(cid) if isinstance(blocked, dict) else None
+                messages = [known_reason(problem) for problem in problems] if isinstance(problems, list) else []
+                fallback = "用例所需的运行环境未通过预检"
+            return label, "未启动", list(dict.fromkeys(filter(None, messages))) or [fallback], source
+
+        source = f"{prefix}cases/{cid}/runtime/preparation-failure.json"
+        receipt = load(source)
+        if receipt.get("result") == result and receipt.get("case_id", cid) == cid:
+            return "用例前置准备", "已启动，前置准备未通过", [
+                known_reason(receipt.get("reason")) or "用例前置条件未满足，未进入测试步骤"
+            ], source
+
+        source = f"{prefix}cases/{cid}/block-diagnostic.json"
+        diagnostic = load(source)
+        if diagnostic.get("result") == result and diagnostic.get("case_id") == cid:
+            phase = diagnostic.get("phase")
+            worker_phases = {"CASE_PREPARATION": ("用例前置准备", "已启动，前置准备未通过"),
+                             "TEST_EXECUTION": ("用例执行", "已启动"), "CASE_WORKER": ("用例执行进程", "已启动")}
+            if isinstance(phase, str) and phase in worker_phases and diagnostic.get("worker_started") is True:
+                step, worker = worker_phases[phase]
+                reason = known_reason(diagnostic.get("reason")) or "请查看该用例的阻断回执和已有日志"
+                return step, worker, [reason], source
+
+    status = plan.get("status")
+    if result == "BLOCKED" and status == raw.get("reason"):
+        messages = []
+        if status == "blocked":
+            messages.append("用例定义已标记为阻断")
+        if status == "manual" or plan.get("automation") == "manual":
+            messages.append("手工用例，本批未自动执行")
+        if status in ("active", "blocked", "manual") and "execution" in plan and not plan["execution"]:
+            messages.append("批次计划缺少用例执行绑定")
+        if messages:
+            return "用例计划", "未启动", messages, "plan.json"
+
+    raw_reason = raw.get("reason")
+    description = known_reason(raw_reason)
+    if not description:
+        description = "原批次未记录具体前置原因"
+        if isinstance(raw_reason, str) and raw_reason.strip().lower() not in {"", "active", "blocked", "blocked_by_dependency"}:
+            description = "原批次有原始诊断，暂无可展示的结构化原因"
+    return "未记录", "未确认", [description], ""
 
 
 def counts(value):
@@ -243,10 +338,37 @@ def load_batch(source, folder, display_root):
         if key in result_rows:
             warnings.append("duplicate-case-results")
         result_rows[key] = raw
+    diagnostic_documents = {}
+
+    def load_diagnostic(relative):
+        if relative not in diagnostic_documents:
+            diagnostic_documents[relative] = read_json(folder, relative, [])
+        return diagnostic_documents[relative]
+
     cases = []
     for cid in sorted(set(planned_rows) | set(result_rows), key=str):
         try:
-            cases.append(case_record(result_rows.get(cid, {}), planned_rows.get(cid, {}), name, display_root, owners.get(cid, {})))
+            raw, planned_case = result_rows.get(cid, {}), planned_rows.get(cid, {})
+            case = case_record(raw, planned_case, name, display_root, owners.get(cid, {}))
+            if case["result"] in BLOCKED:
+                step, worker, reasons, source_path = block_diagnostics(raw, planned_case, load_diagnostic)
+                evidence_uncreated = step == "用例计划" and raw.get("evidence") == []
+                case["block_diagnostics"] = {"step": step, "worker": worker, "reasons": reasons,
+                                             "source": source_path, "result_source": RESULT_FILES[result_source],
+                                             "evidence_uncreated": evidence_uncreated}
+                if step == "用例计划":
+                    case["block_diagnostics"]["plan"] = {
+                        "status": planned_case.get("status") if planned_case.get("status") in ("active", "blocked", "manual") else None,
+                        "automation": planned_case.get("automation") if planned_case.get("automation") in ("automated", "manual") else None,
+                        "has_execution_binding": bool(planned_case["execution"]) if "execution" in planned_case else None,
+                    }
+                case["reason"] = "；".join(reasons)
+                if evidence_uncreated:
+                    case["evidence"] = []
+            elif case["result"] == "RETIRED" and planned_case.get("status") == "retired" and raw.get("evidence") == []:
+                case["execution_note"] = "用例已退役，本批未执行。结果见批次计划与结果台账。"
+                case["evidence"] = []
+            cases.append(case)
         except (ValueError, TypeError):
             warnings.append("invalid-case-record")
     calculated = dict(Counter(r["result"] for r in cases))

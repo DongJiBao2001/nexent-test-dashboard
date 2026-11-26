@@ -76,6 +76,63 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNone(batch['asset_validation'])
         self.assertFalse(any('测试资产或覆盖完整性异常' in warning for warning in batch['warnings']))
 
+    def test_blocked_plan_displays_record_without_invented_case_evidence(self):
+        self.batch(results=[{'case_id': 'C-1', 'result': 'BLOCKED', 'reason': 'blocked', 'evidence': [],
+                             'duration_seconds': 0.0, 'deployment_profile': 'local'}],
+                   plan=[{'case_id': 'C-1', 'status': 'blocked', 'execution': None}])
+        row = self.load(collect(self.source, self.output))['cases'][0]
+        self.assertEqual(row['evidence'], [])
+        self.assertEqual(row['block_diagnostics'], {
+            'step': '用例计划', 'worker': '未启动',
+            'reasons': ['用例定义已标记为阻断', '批次计划缺少用例执行绑定'],
+            'source': 'plan.json', 'result_source': 'checkpoints/results.jsonl', 'evidence_uncreated': True,
+            'plan': {'status': 'blocked', 'automation': None, 'has_execution_binding': False},
+        })
+
+    def test_manual_and_retired_cases_do_not_advertise_missing_evidence(self):
+        self.batch(results=[{'case_id': 'C-1', 'result': 'BLOCKED', 'reason': 'manual', 'evidence': []},
+                            {'case_id': 'C-2', 'result': 'RETIRED', 'reason': 'retired', 'evidence': []}],
+                   plan=[{'case_id': 'C-1', 'status': 'manual', 'automation': 'manual', 'execution': None},
+                         {'case_id': 'C-2', 'status': 'retired', 'execution': None}])
+        manual, retired = self.load(collect(self.source, self.output))['cases']
+        self.assertEqual(manual['block_diagnostics']['worker'], '未启动')
+        self.assertIn('手工用例，本批未自动执行', manual['reason'])
+        self.assertEqual(manual['evidence'], [])
+        self.assertEqual(retired['evidence'], [])
+        self.assertIn('已退役，本批未执行', retired['execution_note'])
+
+    def test_block_diagnostics_from_profile_preflight_and_worker_receipt_are_allowlisted(self):
+        folder = self.batch(results=[{'case_id': 'C-1', 'result': 'BLOCKED', 'deployment_profile': 'local'},
+                                     {'case_id': 'C-2', 'result': 'BLOCKED_BY_DEPENDENCY', 'deployment_profile': 'aidp'},
+                                     {'case_id': 'C-3', 'result': 'BLOCKED', 'reason': 'unrecognized reason'},
+                                     {'case_id': 'C-4', 'result': 'BLOCKED', 'deployment_profile': 'local'}])
+        prefix = folder.relative_to(self.source).as_posix()
+        self.put(prefix + '/profiles/local/d0/runtime-preflight.json', {'blocked_cases': {
+            'C-1': ['unusable locked D4 Chromium; internal probe detail'],
+        }})
+        self.put(prefix + '/profiles/aidp/cases/C-2/runtime/preparation-failure.json', {
+            'result': 'BLOCKED_BY_DEPENDENCY', 'reason': 'identity mismatch: sensitive resource id',
+        })
+        self.put(prefix + '/profiles/local/asset-validation.json', {
+            'blocked_cases': ['C-4'], 'issues': [
+                {'case_id': 'C-4', 'severity': 'CASE_BLOCKED', 'code': 'CASE_SCRIPT_MISSING',
+                 'detail': 'sensitive asset detail'},
+            ],
+        })
+        (folder / 'checkpoints/results.jsonl').rename(folder / 'results.journal.jsonl')
+        batch = self.load(collect(self.source, self.output))
+        runtime, preparation, unknown, asset = [row['block_diagnostics'] for row in batch['cases']]
+        self.assertEqual(runtime['step'], '运行环境预检')
+        self.assertEqual(runtime['source'], 'profiles/local/d0/runtime-preflight.json')
+        self.assertEqual(runtime['reasons'], ['锁定的 D4 Chromium 未通过启动验证'])
+        self.assertEqual(runtime['result_source'], 'results.journal.jsonl')
+        self.assertEqual(preparation['worker'], '已启动，前置准备未通过')
+        self.assertEqual(preparation['reasons'], ['依赖资源的身份或归属校验失败'])
+        self.assertEqual(unknown['worker'], '未确认')
+        self.assertEqual(asset['reasons'], ['缺少执行脚本'])
+        self.assertTrue(batch['cases'][0]['evidence'])
+        self.assertNotRegex(json.dumps(batch), 'internal probe detail|sensitive resource id|sensitive asset detail|unrecognized reason')
+
     def test_current_routing_refresh_does_not_rewrite_batch_evidence(self):
         from test_routing import export
         folder = self.batch(plan=[{'case_id': 'C-1', 'feature_id': 'F-1', 'stage': 'D1'}])

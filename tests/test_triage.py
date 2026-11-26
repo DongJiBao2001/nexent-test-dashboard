@@ -26,7 +26,6 @@ class TriageTests(unittest.TestCase):
         (self.data / 'batches').mkdir(parents=True)
         self.db = self.root / 'triage.sqlite3'
         self.store = Triage(self.db)
-        self.token = self.store.issue_token('Alice')
         self.ids = ['b-' + char * 18 for char in '1234']
         entries = []
         for idx, (key, results) in enumerate(zip(self.ids, [
@@ -51,8 +50,8 @@ class TriageTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-    def request(self, path, data=None, token=None):
-        headers = {'X-Dashboard-Token': token} if token else {}
+    def request(self, path, data=None, headers=None):
+        headers = dict(headers or {})
         if data is not None:
             headers['Content-Type'] = 'application/json'
         payload = json.dumps(data).encode() if data is not None else None
@@ -62,7 +61,7 @@ class TriageTests(unittest.TestCase):
     def save(self, batch_index=0, case='A', **kwargs):
         values = {'batch': self.ids[batch_index], 'case_id': case, 'category': 'PRODUCT',
                   'status': 'CONFIRMED', 'reason': 'Expected contract failed', **kwargs}
-        return self.request('save', values, self.token)
+        return self.request('save', values)
 
     def test_cross_batch_deduplication_and_beijing_date_boundary(self):
         issue = self.save(issue_number=' nex-123 ')
@@ -113,38 +112,52 @@ class TriageTests(unittest.TestCase):
         history = self.request(f'history?batch={self.ids[1]}&case=A')['history']
         self.assertEqual([event['action'] for event in history], ['SPLIT', 'CHANGE_NUMBER', 'CREATE'])
 
-    def test_migration_preserves_legacy_records_and_editor_token(self):
+    def test_migration_preserves_legacy_records_and_editor_history(self):
         original = self.root / 'previous.sqlite3'
         with closing(sqlite3.connect(original)) as db, db:
             db.executescript(SCHEMA)
-            db.execute('ATTACH DATABASE ? AS current_db', (str(self.db),))
-            db.execute('INSERT INTO editors SELECT name, token_hash FROM current_db.editors')
+            db.execute('CREATE TABLE editors (name TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE)')
+            db.execute("INSERT INTO editors VALUES ('Alice', 'legacy-hash')")
             db.execute("INSERT INTO issues VALUES (1, 'prior', 'PRODUCT', 'CONFIRMED', 'old reason', '', '', '', '', '', 'Alice', 3)")
             db.execute("INSERT INTO occurrences VALUES (?, 'A', '2026-11-21', 1, 'Alice', '', 2)", (self.ids[0],))
+            db.execute("INSERT INTO history VALUES (1, ?, 'A', 1, 'Alice', '', 'CREATE', '{}')", (self.ids[0],))
         migrated = Triage(original)
-        self.assertEqual(migrated.identity(self.token), 'Alice')
         result = migrated.batch({'id': self.ids[0], 'cases': []})['records']['A']
         self.assertEqual((result['reason'], result['occurrence_version'], result['issue_number']), ('old reason', 2, ''))
         self.assertEqual(migrated.stats('', '')['counts']['PRODUCT'], {'issues': 0, 'records': 1, 'unlinked': 1})
+        updated = migrated.save({'batch': self.ids[0], 'case_id': 'A', 'issue_id': 1, 'occurrence_version': 2,
+                                 'issue_version': 3, 'reason': 'new reason', 'resolution': 'fixed',
+                                 'status': 'CLOSED', 'category': 'PRODUCT'},
+                                lambda batch_id: {'id': batch_id, 'cases': [{'case_id': 'A', 'result': 'FAIL'}]})
+        self.assertEqual((updated['reason'], updated['resolution']), ('new reason', 'fixed'))
+        self.assertEqual([event['actor'] for event in migrated.history(self.ids[0], 'A')], ['匿名编辑', 'Alice'])
 
-    def test_stale_edits_and_personal_identity(self):
+    def test_anonymous_edits_preserve_version_conflicts_and_execution_data(self):
         issue = self.save()
         self.save(1, issue_id=issue['id'])
         original = {p.name: p.read_bytes() for p in (self.data / 'batches').glob('*')}
-        second = self.store.issue_token('Bob')
         values = {'batch': self.ids[0], 'case_id': 'A', 'issue_id': issue['id'], 'occurrence_version': 1,
                   'issue_version': 1, 'reason': 'A corrected finding', 'status': 'CONFIRMED', 'category': 'SCRIPT',
-                  'actor': 'spoofed'}
-        self.assertEqual(self.request('save', values, second)['actor'], 'Bob')
+                  'resolution': 'Updated processing outcome', 'actor': 'spoofed'}
+        updated = self.request('save', values)
+        self.assertEqual((updated['actor'], updated['reason'], updated['resolution']),
+                         ('匿名编辑', 'A corrected finding', 'Updated processing outcome'))
         with self.assertRaises(HTTPError) as failure:
             self.save(1, issue_id=issue['id'], occurrence_version=1, issue_version=1)
         self.assertEqual(failure.exception.code, 409)
         history = self.request(f'history?batch={self.ids[1]}&case=A')['history']
-        self.assertEqual(history[0]['actor'], 'Bob')
+        self.assertEqual(history[0]['actor'], '匿名编辑')
         self.assertEqual({p.name: p.read_bytes() for p in (self.data / 'batches').glob('*')}, original)
-        with self.assertRaises(HTTPError) as unauthorized:
-            self.request('save', values)
-        self.assertEqual(unauthorized.exception.code, 401)
+
+    def test_legacy_identity_endpoint_is_gone_and_cross_site_saves_are_rejected(self):
+        with self.assertRaises(HTTPError) as removed:
+            self.request('identity')
+        self.assertEqual(removed.exception.code, 404)
+        with self.assertRaises(HTTPError) as cross_site:
+            self.request('save', {'batch': self.ids[0], 'case_id': 'A', 'status': 'PENDING'},
+                         headers={'Sec-Fetch-Site': 'cross-site'})
+        self.assertEqual(cross_site.exception.code, 403)
+        self.assertEqual(self.request(f'batch?batch={self.ids[0]}')['records'], {})
 
     def test_retest_pass_and_single_deployment_record(self):
         with self.assertRaises(HTTPError) as bad_retest:

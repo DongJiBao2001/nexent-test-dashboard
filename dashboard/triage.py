@@ -1,14 +1,11 @@
 # Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 """Persist human diagnoses independently of collected execution results."""
 
-import argparse
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-import hashlib
 import json
 from pathlib import Path
 import re
-import secrets
 import sqlite3
 from urllib.parse import urlsplit
 
@@ -23,9 +20,6 @@ BATCH_ISSUE = '@deployment'
 BEIJING = timezone(timedelta(hours=8))
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS editors (
-    name TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE
-);
 CREATE TABLE IF NOT EXISTS issues (
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL,
     status TEXT NOT NULL, reason TEXT NOT NULL, resolution TEXT NOT NULL,
@@ -53,10 +47,6 @@ CREATE INDEX IF NOT EXISTS history_by_case ON history(batch, case_id, id);
 
 def fail(status, message):
     raise EvidenceError(status, message)
-
-
-def digest(token):
-    return hashlib.sha256(token.encode('utf-8')).hexdigest()
 
 
 def started(timestamp):
@@ -138,24 +128,6 @@ class Triage:
         finally:
             db.close()
 
-    def issue_token(self, name):
-        if not name or len(name) > 60 or any(not c.isprintable() for c in name):
-            raise ValueError('Editor name must be printable and no longer than 60 characters')
-        token = secrets.token_urlsafe(32)
-        with self.connect() as db:
-            db.execute('INSERT INTO editors VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET token_hash=excluded.token_hash',
-                       (name, digest(token)))
-        return token
-
-    def identity(self, token):
-        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
-            fail(401, '请输入有效的个人编辑令牌')
-        with self.connect() as db:
-            row = db.execute('SELECT name FROM editors WHERE token_hash=?', (digest(token),)).fetchone()
-        if not row:
-            fail(401, '个人编辑令牌无效或已撤销')
-        return row[0]
-
     def batch(self, snapshot):
         with self.connect() as db:
             rows = db.execute(
@@ -184,7 +156,8 @@ class Triage:
                 "ORDER BY updated_at DESC, id DESC LIMIT 30", (query, query, query.removeprefix('#')))
             return [dict(row) for row in rows]
 
-    def save(self, data, actor, snapshots):
+    def save(self, data, snapshots):
+        actor = '匿名编辑'
         batch_id, case_id = data.get('batch'), field(data, 'case_id', 151)
         batch = snapshots(batch_id)
         original_title = title_for(batch, case_id)
@@ -330,21 +303,3 @@ class Triage:
                    ORDER BY o.batch_day DESC, o.batch, o.case_id LIMIT 201""",
                 (issue, from_day, to_day or '9999-12-31')))
             return {'rows': [dict(r) for r in rows[:200]], 'more': len(rows) > 200}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('issue-token', 'revoke-token'))
-    parser.add_argument('--db', type=Path, required=True)
-    parser.add_argument('--name', required=True)
-    args = parser.parse_args()
-    store = Triage(args.db)
-    if args.action == 'issue-token':
-        print(store.issue_token(args.name.strip()))
-    else:
-        with store.connect() as db:
-            db.execute('DELETE FROM editors WHERE name=?', (args.name.strip(),))
-
-
-if __name__ == '__main__':
-    main()
