@@ -3,6 +3,10 @@
 独立读取测试报告，支持团队填写失败分析。无第三方 CDN、无前端安装依赖。所有日期以北京时间展示。
 功能：正式全量/补跑分类、D0–D6、历史趋势、责任田、搜索分页、CSV、Local evidence、两批指纹比较、启动失败与收口状态。
 
+## 开源许可
+
+本看板采用 [MIT License](LICENSE)。版权和第三方署名见 [NOTICE](NOTICE)，新增或修改源码时遵循[版权与开源许可 SPEC](docs/specs/copyright-and-licensing.md)。
+
 ## 本地验证
 
 需要 Python 3.11+；Node 仅用于纯函数测试，运行页面不需要 Node。

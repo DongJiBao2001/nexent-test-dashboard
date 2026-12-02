@@ -1,0 +1,17 @@
+# Nexent Test Dashboard
+
+Copyright (c) 2025-2026 Huawei Technologies Co., Ltd.
+
+Nexent Test Dashboard reads test results from the ModelEngine-Group Nexent
+project. The dashboard is distributed under the MIT License. See `LICENSE`
+for the full license text.
+
+Upstream project: https://github.com/ModelEngine-Group/nexent
+
+## Third-party software
+
+The dashboard uses the Python standard library, including SQLite through the
+`sqlite3` module. Container images include CPython and operating-system
+libraries from the selected runtime. Those components remain subject to the
+terms of their respective distributions. Preserve the required license texts
+and notices for the actual runtime components when redistributing an image.

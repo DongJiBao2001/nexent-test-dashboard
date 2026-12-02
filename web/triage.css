@@ -1,3 +1,4 @@
+/* Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved. */
 .triage-form fieldset{border:0;margin:12px 0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0}
 .triage-form [hidden]{display:none}
 .triage-form label{display:grid;gap:5px;font-size:12px;color:var(--ink)}
