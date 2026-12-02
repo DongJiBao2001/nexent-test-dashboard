@@ -1,3 +1,4 @@
+# Copyright (c) 2025-2026 Huawei Technologies Co., Ltd. All rights reserved.
 name: nexent-test-dashboard
 x-common: &common
   image: nexent-test-dashboard:local-v1
